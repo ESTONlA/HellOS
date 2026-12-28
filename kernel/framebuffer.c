@@ -166,6 +166,104 @@ void fb_rect(int x, int y, int w, int h, uint32_t rgb)
     rect(x, y, w, h, rgb);
 }
 
+struct blend_color {
+    uint32_t rb, g, inverse, rgb;
+};
+
+static struct blend_color prepare_blend(uint32_t rgb, uint8_t alpha)
+{
+    uint32_t weight = (uint32_t)alpha + (alpha >> 7);
+    struct blend_color color = {
+        ((rgb & 0x00ff00ffu) * weight),
+        ((rgb & 0x0000ff00u) * weight),
+        256u - weight,
+        rgb & 0x00ffffffu
+    };
+    return color;
+}
+
+static void blend_span(uint32_t *dest, size_t count, struct blend_color color)
+{
+    if (color.inverse == 0) {
+        fill(dest, count, color.rgb);
+        return;
+    }
+    while (count--) {
+        uint32_t pixel = *dest;
+        uint32_t rb = (((pixel & 0x00ff00ffu) * color.inverse + color.rb) >> 8) & 0x00ff00ffu;
+        uint32_t g = (((pixel & 0x0000ff00u) * color.inverse + color.g) >> 8) & 0x0000ff00u;
+        *dest++ = rb | g;
+    }
+}
+
+void fb_blend_rect(int x, int y, int w, int h, uint32_t rgb, uint8_t alpha)
+{
+    if (!surface || !alpha || w <= 0 || h <= 0)
+        return;
+    if (alpha == 255u) {
+        rect(x, y, w, h, rgb);
+        return;
+    }
+    int left = bound(x, clip_left, clip_right);
+    int right = bound((int64_t)x + w, left, clip_right);
+    int top = bound(y, clip_top, clip_bottom);
+    int bottom = bound((int64_t)y + h, top, clip_bottom);
+    if (left >= right || top >= bottom)
+        return;
+
+    struct blend_color color = prepare_blend(rgb, alpha);
+    for (int row = top; row < bottom; ++row)
+        blend_span(surface + (uint32_t)row * mode.width + (uint32_t)left,
+                   (size_t)(right - left), color);
+}
+
+static int corner_inset(int radius, int64_t edge)
+{
+    if (edge >= radius)
+        return 0;
+    uint32_t diameter = (uint32_t)radius * 2u;
+    uint32_t dy = diameter - (uint32_t)edge * 2u - 1u;
+    uint64_t limit = (uint64_t)diameter * diameter - (uint64_t)dy * dy;
+    int lo = 0, hi = radius;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        uint32_t dx = diameter - (uint32_t)mid * 2u - 1u;
+        if ((uint64_t)dx * dx <= limit)
+            hi = mid;
+        else
+            lo = mid + 1;
+    }
+    return lo;
+}
+
+void fb_round_rect(int x, int y, int w, int h, int radius, uint32_t rgb, uint8_t alpha)
+{
+    if (!surface || !alpha || w <= 0 || h <= 0)
+        return;
+    int max_radius = (w < h ? w : h) / 2;
+    if (radius > max_radius)
+        radius = max_radius;
+    if (radius <= 0) {
+        fb_blend_rect(x, y, w, h, rgb, alpha);
+        return;
+    }
+
+    int top = bound(y, clip_top, clip_bottom);
+    int bottom = bound((int64_t)y + h, top, clip_bottom);
+    struct blend_color color = prepare_blend(rgb, alpha);
+    for (int row = top; row < bottom; ++row) {
+        int64_t offset = (int64_t)row - y;
+        int64_t opposite = (int64_t)h - offset - 1;
+        int64_t nearest = offset < opposite ? offset : opposite;
+        int inset = corner_inset(radius, nearest);
+        int left = bound((int64_t)x + inset, clip_left, clip_right);
+        int right = bound((int64_t)x + w - inset, left, clip_right);
+        if (right > left)
+            blend_span(surface + (uint32_t)row * mode.width + (uint32_t)left,
+                       (size_t)(right - left), color);
+    }
+}
+
 void fb_outline(int x, int y, int w, int h, uint32_t rgb)
 {
     if (w <= 0 || h <= 0)
@@ -416,6 +514,27 @@ void fb_text(int x, int y, const char *text, uint32_t rgb)
 static void copy_words(volatile uint32_t *dest, const uint32_t *source, size_t words)
 {
     __asm__ volatile ("cld; rep movsl" : "+D"(dest), "+S"(source), "+c"(words) :: "memory", "cc");
+}
+
+void fb_blit_rgb32(const uint32_t *source, int width, int height)
+{
+    if (!surface || !source || width <= 0 || height <= 0 ||
+        width > (int)MAX_DIMENSION || height > (int)MAX_DIMENSION)
+        return;
+    int right = clip_right < width ? clip_right : width;
+    int bottom = clip_bottom < height ? clip_bottom : height;
+    if (clip_left >= right || clip_top >= bottom)
+        return;
+    if (width == (int)mode.width && height == (int)mode.height &&
+        clip_left == 0 && clip_top == 0 &&
+        right == width && bottom == height) {
+        copy_words(surface, source, mode.width * mode.height);
+        return;
+    }
+    for (int y = clip_top; y < bottom; ++y)
+        copy_words(surface + (uint32_t)y * mode.width + (uint32_t)clip_left,
+                   source + (uint32_t)y * (uint32_t)width + (uint32_t)clip_left,
+                   (size_t)(right - clip_left));
 }
 
 void fb_present(void)

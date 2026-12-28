@@ -6,15 +6,16 @@
 #include <hellos/ramfs.h>
 #include <hellos/shell.h>
 #include <stddef.h>
+#include <cpuid.h>
 
-#define PANEL 0x171C1Du
-#define CHROME 0x333A3Cu
-#define EDGE 0x485153u
-#define TEXT 0xD6DBD6u
-#define AMBER 0xD4A55Cu
-#define MUTED 0x96A5A3u
-#define SELECTED 0x394244u
-#define RED 0xE2A089u
+#define PANEL 0x172129u
+#define CHROME 0x24323Du
+#define EDGE 0x3D5363u
+#define TEXT 0xE5ECF1u
+#define ACCENT 0x75B8E8u
+#define MUTED 0xA6B7C2u
+#define SELECTED 0x314D60u
+#define RED 0xF1A59Au
 
 typedef struct { int x, y, w, h; } Rect;
 typedef struct { int row, col; } Cell;
@@ -28,7 +29,7 @@ static uint32_t last_second;
 static uint32_t files_offset;
 static int preview_scroll;
 static char selected[RAMFS_NAME_MAX + 1u];
-static bool pending_delete;
+static bool pending_delete, files_error;
 static const char *files_status;
 
 static char notes[RAMFS_TEXT_MAX + 1u];
@@ -38,6 +39,8 @@ static bool notes_dirty, notes_had_file, notes_cr;
 static int note_scroll, note_cols, note_rows;
 static enum NoteAction note_pending;
 static const char *notes_status;
+static bool notes_error;
+static char cpu_vendor[13];
 
 static int min_i(int a, int b) { return a < b ? a : b; }
 static int max_i(int a, int b) { return a > b ? a : b; }
@@ -65,12 +68,12 @@ static void fit_text(int x, int y, int width, const char *s, uint32_t color) {
 
 static void button(Rect r, const char *label, bool active, bool warning) {
     fill(r, CHROME);
-    border(r, active ? AMBER : EDGE);
+    border(r, active ? ACCENT : EDGE);
     uint32_t len = 0;
     for (const char *p = label; *p; ++p) ++len;
     int x = r.x + max_i(3, (r.w - (int)len * 8) / 2);
     fit_text(x, r.y + max_i(0, (r.h - 16) / 2), r.w - (x - r.x) - 2, label,
-             warning ? RED : active ? AMBER : TEXT);
+             warning ? RED : active ? ACCENT : TEXT);
 }
 
 static char *append(char *dest, const char *source) {
@@ -91,6 +94,23 @@ static char *number(char *dest, uint32_t value) {
 static bool same(const char *a, const char *b) {
     while (*a && *a == *b) { ++a; ++b; }
     return *a == *b;
+}
+
+static const char *storage_label(void) {
+    if (ramfs_persistent()) return "Disk";
+    if (same(ramfs_storage_status(), "Volatile RAM only")) return "RAM only";
+    return "Read-only";
+}
+
+static void read_cpu_vendor(void) {
+    unsigned int a, b, ec, d;
+    if (!__get_cpuid(0, &a, &b, &ec, &d)) {
+        append(cpu_vendor, "Unavailable");
+        return;
+    }
+    uint32_t words[3] = {b, d, ec};
+    for (int i = 0; i < 12; ++i) cpu_vendor[i] = (char)(words[i / 4] >> ((i % 4) * 8));
+    cpu_vendor[12] = 0;
 }
 
 static uint32_t copy_bounded(char *dest, const char *source, uint32_t limit) {
@@ -175,7 +195,8 @@ static void draw_files(int x, int y, int w, int h) {
     char buf[64], *p = number(buf, count);
     p = append(p, "/");
     p = number(p, RAMFS_MAX_FILES);
-    append(p, " files");
+    p = append(p, " files | ");
+    append(p, storage_label());
     fit_text(x + 76, y + 8, w - 160, buf, MUTED);
     border(f.list, EDGE);
     border(f.preview, EDGE);
@@ -188,14 +209,14 @@ static void draw_files(int x, int y, int w, int h) {
         bool active = same(name, selected);
         if (active) {
             fill(row, SELECTED);
-            fb_rect(row.x, row.y, 3, row.h, AMBER);
+            fb_rect(row.x, row.y, 3, row.h, ACCENT);
         }
-        fit_text(row.x + 5, row.y + 2, row.w - 10, name, active ? AMBER : TEXT);
+        fit_text(row.x + 5, row.y + 2, row.w - 10, name, active ? ACCENT : TEXT);
     }
 
     const char *contents = selected[0] ? ramfs_get(selected) : NULL;
     if (contents) {
-        fit_text(f.preview.x + 6, f.preview.y + 3, f.preview.w - 12, selected, AMBER);
+        fit_text(f.preview.x + 6, f.preview.y + 3, f.preview.w - 12, selected, ACCENT);
         button(f.preview_up, "^", false, false);
         button(f.preview_down, "v", false, false);
         p = number(buf, ramfs_size(selected));
@@ -209,8 +230,8 @@ static void draw_files(int x, int y, int w, int h) {
         fit_text(f.preview.x + 6, f.preview.y + 26, f.preview.w - 12, "Select a file.", MUTED);
     }
 
-    const char *status = pending_delete ? "Click Confirm to remove the selected RAM file." : files_status;
-    fit_text(x + 8, y + h - 21, w - 16, status ? status : "RAM only. Files disappear on reset.", pending_delete ? RED : MUTED);
+    const char *status = pending_delete ? "Click Confirm to remove the selected file." : files_status;
+    fit_text(x + 8, y + h - 21, w - 16, status ? status : ramfs_storage_status(), pending_delete || files_error ? RED : MUTED);
 }
 
 static void file_select(uint32_t index) {
@@ -220,6 +241,7 @@ static void file_select(uint32_t index) {
         preview_scroll = 0;
     }
     pending_delete = false;
+    files_error = false;
     files_status = NULL;
 }
 
@@ -233,13 +255,18 @@ static void click_files(int x, int y, int w, int h, int mx, int my) {
             if (ramfs_remove(selected)) {
                 selected[0] = 0;
                 preview_scroll = 0;
-                files_status = "File removed from RAM.";
-            } else files_status = ramfs_error_string();
+                files_status = ramfs_persistent() ? "File removed from disk." : "File removed from RAM (volatile).";
+                files_error = false;
+            } else {
+                files_status = ramfs_error_string();
+                files_error = true;
+            }
             pending_delete = false;
         } else pending_delete = true;
         return;
     }
     pending_delete = false;
+    files_error = false;
     files_status = NULL;
     uint32_t page = (uint32_t)max_i(1, f.rows - 1);
     if (inside(f.previous, mx, my)) {
@@ -288,6 +315,7 @@ static void keep_caret_visible(void) {
 }
 
 static void notes_action(enum NoteAction action) {
+    notes_error = false;
     if (action == NOTE_SAVE) {
         const char *current = ramfs_get("notes.txt");
         bool changed = (current != NULL) != notes_had_file || (current && !same(current, notes_original));
@@ -298,13 +326,14 @@ static void notes_action(enum NoteAction action) {
         }
         if (!ramfs_write("notes.txt", notes)) {
             notes_status = ramfs_error_string();
+            notes_error = true;
             note_pending = NOTE_NONE;
             return;
         }
         notes_had_file = true;
         copy_bounded(notes_original, notes, RAMFS_TEXT_MAX);
         notes_dirty = false;
-        notes_status = "Saved notes.txt to RAM.";
+        notes_status = ramfs_persistent() ? "Saved notes.txt to disk." : "Saved notes.txt to RAM (volatile).";
     } else {
         if (notes_dirty && note_pending != action) {
             note_pending = action;
@@ -348,16 +377,17 @@ static void draw_notes(int x, int y, int w, int h, bool focused) {
     if (focused) {
         Cell p = cell_at(notes, notes_caret, n.cols);
         if (p.row >= note_scroll && p.row < note_scroll + n.rows) {
-            fb_rect(n.editor.x + p.col * 8, n.editor.y + (p.row - note_scroll) * 16, 2, 15, AMBER);
+            fb_rect(n.editor.x + p.col * 8, n.editor.y + (p.row - note_scroll) * 16, 2, 15, ACCENT);
         }
     }
     char info[64], *p = append(info, notes_dirty ? "* notes.txt  " : "notes.txt  ");
     p = number(p, notes_length);
     p = append(p, "/");
     p = number(p, RAMFS_TEXT_MAX);
-    append(p, " B");
-    fit_text(x + 8, y + h - 32, w - 16, info, notes_dirty ? AMBER : MUTED);
-    fit_text(x + 8, y + h - 16, w - 16, notes_status ? notes_status : "Ctrl+S to save to RAM. Click to set caret.", note_pending != NOTE_NONE ? RED : MUTED);
+    p = append(p, " B | ");
+    append(p, storage_label());
+    fit_text(x + 8, y + h - 32, w - 16, info, notes_dirty ? ACCENT : MUTED);
+    fit_text(x + 8, y + h - 16, w - 16, notes_status ? notes_status : ramfs_storage_status(), note_pending != NOTE_NONE || notes_error ? RED : MUTED);
 }
 
 static void place_caret(Rect editor, int mx, int my, int cols) {
@@ -388,6 +418,7 @@ static void click_notes(int x, int y, int w, int h, int mx, int my) {
             note_scroll = min_i(max_i(0, count_rows(notes, n.cols) - n.rows), note_scroll + max_i(1, n.rows - 1));
         else if (inside(n.editor, mx, my)) place_caret(n.editor, mx, my, n.cols);
         notes_status = NULL;
+        notes_error = false;
     }
 }
 
@@ -404,6 +435,7 @@ static void note_key(char key) {
     if (key == 27) {
         note_pending = NOTE_NONE;
         notes_status = NULL;
+        notes_error = false;
         return;
     }
     if (key == '\r') key = '\n';
@@ -416,7 +448,8 @@ static void note_key(char key) {
     } else {
         if (key != '\n' && ((unsigned char)key < 32u || (unsigned char)key > 126u)) return;
         if (notes_length == RAMFS_TEXT_MAX) {
-            notes_status = "RAM file limit reached.";
+            notes_status = "File limit reached.";
+            notes_error = true;
             return;
         }
         for (uint32_t i = notes_length + 1u; i > notes_caret; --i) notes[i] = notes[i - 1u];
@@ -425,8 +458,74 @@ static void note_key(char key) {
     }
     notes_dirty = !same(notes, notes_original);
     notes_status = NULL;
+    notes_error = false;
     note_pending = NOTE_NONE;
     keep_caret_visible();
+}
+
+static void progress(Rect bar, uint32_t used, uint32_t total) {
+    fill(bar, PANEL);
+    border(bar, EDGE);
+    if (total && used <= total && bar.w > 2 && bar.h > 2) {
+        int n = (int)(used * (uint32_t)(bar.w - 2) / total);
+        if (n > 0) fb_rect(bar.x + 1, bar.y + 1, n, bar.h - 2, ACCENT);
+    }
+}
+
+static void card(Rect box, const char *title) {
+    fill(box, CHROME);
+    border(box, EDGE);
+    fb_rect(box.x + 1, box.y + 1, box.w - 2, 2, ACCENT);
+    fit_text(box.x + 9, box.y + 8, box.w - 18, title, ACCENT);
+}
+
+static uint32_t content_bytes(void) {
+    uint32_t count = ramfs_count(), bytes = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const char *name = ramfs_name_at(i);
+        if (name) bytes += ramfs_size(name);
+    }
+    return bytes;
+}
+
+static void value_line(int x, int y, int w, const char *label, uint32_t n, const char *unit) {
+    char buf[64], *p = append(buf, label);
+    p = number(p, n);
+    append(p, unit);
+    fit_text(x, y, w, buf, TEXT);
+}
+
+static void monitor_columns(int x, int y, int w, int h, uint32_t total, uint32_t free) {
+    uint32_t used = total >= free ? total - free : 0;
+    uint32_t files = ramfs_count(), bytes = content_bytes();
+    Rect mem = {x + 12, y + 86, (w - 34) / 2, 152};
+    Rect fs = {mem.x + mem.w + 10, mem.y, w - 24 - mem.w - 10, mem.h};
+    card(mem, "Physical memory");
+    int left = mem.x + 9, width = mem.w - 18;
+    value_line(left, mem.y + 31, width, "Managed  ", total, " KiB");
+    value_line(left, mem.y + 50, width, "Used     ", used, " KiB");
+    value_line(left, mem.y + 69, width, "Free     ", free, " KiB");
+    progress((Rect){left, mem.y + 93, width, 15}, used, total);
+    value_line(left, mem.y + 117, width, "Allocated  ", total ? used * 100u / total : 0, "%");
+
+    card(fs, "Files and storage");
+    left = fs.x + 9; width = fs.w - 18;
+    char buf[64], *p = append(buf, "Files     ");
+    p = number(p, files);
+    p = append(p, " / ");
+    number(p, RAMFS_MAX_FILES);
+    fit_text(left, fs.y + 31, width, buf, TEXT);
+    progress((Rect){left, fs.y + 53, width, 15}, files, RAMFS_MAX_FILES);
+    value_line(left, fs.y + 77, width, "Content   ", bytes, " B");
+    draw_wrapped((Rect){left, fs.y + 102, width, 42}, ramfs_storage_status(), 0, max_i(1, width / 8), 2,
+                 ramfs_persistent() ? ACCENT : MUTED);
+
+    if (h >= 276) {
+        fit_text(x + 12, y + 251, w - 24, "Memory pool excludes reserved BIOS regions.", MUTED);
+    }
+    if (h >= 298) {
+        fit_text(x + 12, y + 273, w - 24, "File bar shows occupied file slots, not disk capacity.", MUTED);
+    }
 }
 
 static void draw_system(int x, int y, int w, int h) {
@@ -435,43 +534,44 @@ static void draw_system(int x, int y, int w, int h) {
         return;
     }
     int left = x + 12, span = w - 24;
-    fit_text(left, y + 9, span, "HellOS 0.2", AMBER);
-    fit_text(left, y + 32, span, "x86 / 32-bit protected mode / BIOS", MUTED);
-    fb_rect(left, y + 53, span, 1, EDGE);
-
+    fit_text(left, y + 9, span, "HellOS 0.3", ACCENT);
     char buf[64], *p;
-    p = append(buf, "Display   ");
-    p = number(p, (uint32_t)fb_width());
-    p = append(p, " x ");
-    number(p, (uint32_t)fb_height());
-    fit_text(left, y + 64, span, buf, TEXT);
-
-    p = append(buf, "Uptime    ");
-    number(p, timer_ticks() / HELLOS_TICK_HZ);
-    p = buf; while (*p) ++p;
-    append(p, " s");
-    fit_text(left, y + 84, span, buf, TEXT);
-
     uint32_t total = memory_total_kib(), free = memory_free_kib();
-    p = append(buf, "Managed   "); p = number(p,total); append(p," KiB");
-    fit_text(left, y + 104, span, buf, TEXT);
-    p = append(buf, "Free      "); p = number(p,free); append(p," KiB");
-    fit_text(left, y + 124, span, buf, TEXT);
-    Rect bar = { left, y + 145, span, 12 };
-    fill(bar, CHROME);
-    border(bar, EDGE);
-    if (total && free <= total && span > 2) {
-        uint32_t used = total - free;
-        int n = (int)(used * (uint32_t)(span - 2) / total);
-        if (n > 0) fb_rect(bar.x + 1, bar.y + 1, n, bar.h - 2, AMBER);
-    }
+    if (w >= 500 && h >= 250) {
+        fit_text(x + w - 148, y + 9, 136, "System Monitor", MUTED);
+        int half = span / 2, right = left + half;
+        p = append(buf, "CPU      ");
+        append(p, cpu_vendor);
+        fit_text(left, y + 34, half - 6, buf, TEXT);
+        fit_text(left, y + 54, half - 6, "Mode     x86-32 / BIOS", MUTED);
 
-    p = append(buf, "RAM files ");
-    p = number(p, ramfs_count());
-    p = append(p, " / ");
-    number(p, RAMFS_MAX_FILES);
-    fit_text(left, y + 167, span, buf, TEXT);
-    if (h >= 215) fit_text(left, y + h - 23, span, "Memory managed from BIOS map. Files are volatile.", MUTED);
+        p = append(buf, "Display  ");
+        p = number(p, (uint32_t)fb_width());
+        p = append(p, " x ");
+        number(p, (uint32_t)fb_height());
+        fit_text(right, y + 34, half, buf, TEXT);
+        value_line(right, y + 54, half, "Uptime   ", timer_ticks() / HELLOS_TICK_HZ, " s");
+        fb_rect(left, y + 76, span, 1, EDGE);
+        monitor_columns(x, y, w, h, total, free);
+    } else {
+        fit_text(left, y + 28, span, "x86-32 / BIOS", MUTED);
+        p = append(buf, "Display   ");
+        p = number(p, (uint32_t)fb_width());
+        p = append(p, " x ");
+        number(p, (uint32_t)fb_height());
+        fit_text(left, y + 49, span, buf, TEXT);
+        value_line(left, y + 67, span, "Uptime    ", timer_ticks() / HELLOS_TICK_HZ, " s");
+        value_line(left, y + 85, span, "Managed   ", total, " KiB");
+        value_line(left, y + 103, span, "Free      ", free, " KiB");
+        progress((Rect){left, y + 123, span, 12}, total >= free ? total - free : 0, total);
+        p = append(buf, "Files     ");
+        p = number(p, ramfs_count());
+        p = append(p, " / ");
+        number(p, RAMFS_MAX_FILES);
+        fit_text(left, y + 139, span, buf, TEXT);
+        draw_wrapped((Rect){left, y + 159, span, h - 159}, ramfs_storage_status(), 0, max_i(1, span / 8),
+                     (h - 159) / 16, ramfs_persistent() ? ACCENT : MUTED);
+    }
 }
 
 const char *apps_title(DesktopApp app) {
@@ -489,7 +589,10 @@ void apps_init(void) {
     selected[0] = 0;
     preview_scroll = 0;
     pending_delete = false;
+    files_error = false;
     files_status = NULL;
+    notes_error = false;
+    read_cpu_vendor();
     note_cols = 40;
     note_rows = 10;
     notes_cr = false;

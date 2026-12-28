@@ -16,7 +16,7 @@ static bool saw_return;
 
 static void prompt(void) {
     uint8_t old = console_get_color();
-    console_set_color(14, 0);
+    console_set_color(11, 0);
     console_write("hellos> ");
     console_set_color(old & 15u, old >> 4);
 }
@@ -57,22 +57,29 @@ static char *filename(char *args, const char *usage) {
     return NULL;
 }
 
+static void show_storage(void) {
+    console_write("Storage: ");
+    console_write(ramfs_storage_status());
+    console_putc('\n');
+}
+
 static void show_help(void) {
     console_write(
         "  help              show this list\n"
         "  about | version   system and release information\n"
         "  uptime            elapsed time since boot\n"
         "  mem | memtest     page allocator statistics or a live check\n"
-        "  ls                list files in RAM\n"
+        "  storage           show the current file storage status\n"
+        "  ls                list files\n"
         "  cat NAME          print a file\n"
         "  write NAME TEXT   create or replace a file (omit TEXT for empty)\n"
         "  rm NAME           remove a file\n"
-        "  fscheck           run the RAM filesystem check\n"
+        "  fscheck           run the filesystem check\n"
         "  selftest          run both system checks\n"
         "  echo TEXT         print text\n"
         "  clear             clear the terminal\n"
-        "  reboot | halt     restart or stop the guest CPU\n"
-        "Files are volatile. Rebooting discards changes.\n");
+        "  reboot | halt     restart or stop the guest CPU\n");
+    show_storage();
 }
 
 static void show_memory(void) {
@@ -95,7 +102,9 @@ static void list_files(void) {
         console_write(" B\n");
     }
     console_write_dec(count);
-    console_write(count == 1 ? " file (RAM)\n" : " files (RAM)\n");
+    console_write(count == 1 ? " file" : " files");
+    console_write(ramfs_persistent() ? " (disk)\n" : equals(ramfs_storage_status(), "Volatile RAM only") ? " (RAM)\n" : " (read-only)\n");
+    show_storage();
 }
 
 static void file_error(void) {
@@ -132,6 +141,7 @@ static void write_file(char *args) {
     console_write(" B to ");
     console_write(name);
     console_putc('\n');
+    show_storage();
 }
 
 static void check(const char *name, bool pass) {
@@ -155,15 +165,20 @@ static void run(char *input) {
         print_file(input);
     } else if (equals(cmd, "rm")) {
         char *name = filename(input, "Usage: rm NAME\n");
-        if (name && ramfs_remove(name)) console_write("Removed.\n");
+        if (name && ramfs_remove(name)) {
+            console_write("Removed.\n");
+            show_storage();
+        }
         else if (name) file_error();
     } else if (equals(cmd, "help")) {
         if (no_args(input)) show_help();
     } else if (equals(cmd, "clear")) {
         if (no_args(input)) console_clear();
     } else if (equals(cmd, "version") || equals(cmd, "about")) {
-        if (no_args(input))
-            console_write("HellOS 0.2 | i386 protected mode | BIOS boot | volatile RAM files\n");
+        if (no_args(input)) {
+            console_write("HellOS 0.3 | i386 protected mode | BIOS boot\n");
+            show_storage();
+        }
     } else if (equals(cmd, "uptime")) {
         if (no_args(input)) {
             uint32_t ticks = timer_ticks();
@@ -176,6 +191,8 @@ static void run(char *input) {
         }
     } else if (equals(cmd, "mem")) {
         if (no_args(input)) show_memory();
+    } else if (equals(cmd, "storage")) {
+        if (no_args(input)) show_storage();
     } else if (equals(cmd, "ls")) {
         if (no_args(input)) list_files();
     } else if (equals(cmd, "memtest") || equals(cmd, "fscheck") || equals(cmd, "selftest")) {
@@ -204,10 +221,12 @@ void shell_init(void) {
     discard_line = false;
     saw_return = false;
     uint8_t old = console_get_color();
-    console_set_color(14, 0);
-    console_write("\nHellOS 0.2\n");
+    console_set_color(11, 0);
+    console_write("\nHellOS 0.3\n");
     console_set_color(old & 15u, old >> 4);
-    console_write("Type help for commands. Storage is RAM only.\n\n");
+    console_write("Type help for commands.\n");
+    show_storage();
+    console_putc('\n');
     prompt();
 }
 

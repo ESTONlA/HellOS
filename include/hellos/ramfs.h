@@ -15,10 +15,15 @@ typedef enum {
     RAMFS_TOO_LARGE,
     RAMFS_FULL,
     RAMFS_NOT_FOUND,
-    RAMFS_BAD_INDEX
+    RAMFS_BAD_INDEX,
+    RAMFS_IO_ERROR,
+    RAMFS_READ_ONLY
 } ramfs_status;
 
 void ramfs_init(void);
+/* True only while a verified disk is mounted and commits are allowed. */
+bool ramfs_persistent(void);
+const char *ramfs_storage_status(void);
 uint32_t ramfs_count(void);
 const char *ramfs_name_at(uint32_t index);
 const char *ramfs_get(const char *name);

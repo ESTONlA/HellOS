@@ -5,6 +5,8 @@
 #include <hellos/shell.h>
 #include <hellos/framebuffer.h>
 #include <hellos/desktop.h>
+#include <hellos/ata.h>
+#include <hellos/wallpaper.h>
 
 void kernel_main(void) {
     console_init();
@@ -20,8 +22,11 @@ void kernel_main(void) {
     console_write_dec(memory_total_kib());
     console_write(" KiB managed\n");
 
+    ata_init();
     ramfs_init();
-    console_write("FS    Volatile RAM filesystem\n");
+    console_write("FS    ");
+    console_write(ramfs_storage_status());
+    console_putc('\n');
 
     bool graphics = fb_init();
     if (graphics) {
@@ -34,6 +39,10 @@ void kernel_main(void) {
         console_write("VBE   Graphics unavailable; console mode\n");
     }
 
+    if (graphics) {
+        bool loaded_wallpaper = wallpaper_init();
+        console_write(loaded_wallpaper ? "UI    Wallpaper loaded\n" : "UI    Default background\n");
+    }
     __asm__ volatile ("sti" ::: "memory");
     shell_init();
     bool desktop = graphics && desktop_init();
@@ -71,4 +80,5 @@ void kernel_main(void) {
         __asm__ volatile ("hlt" ::: "memory");
     }
 }
+
 

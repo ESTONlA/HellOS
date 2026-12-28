@@ -248,7 +248,7 @@ candidate_loop:
     ret
 next_candidate:
     addw $2, STAGE2 + choice - stage2_entry
-    cmpw $8, STAGE2 + choice - stage2_entry
+    cmpw $16, STAGE2 + choice - stage2_entry
     jb candidate_loop
 
 video_fallback:
@@ -291,24 +291,36 @@ validate_mode:
     jne mode_bad
     cmpb $6, MODE + 27
     jne mode_bad
+    cmpw $1280, MODE + 18
+    jne check_medium
+    cmpw $720, MODE + 20
+    je wide_720
+    cmpw $800, MODE + 20
+    jne mode_bad
+    movw $2, %bx
+    jmp check_depth
+wide_720:
+    xorw %bx, %bx
+    jmp check_depth
+check_medium:
     cmpw $1024, MODE + 18
     jne check_small
     cmpw $768, MODE + 20
     jne mode_bad
-    xorw %bx, %bx
+    movw $4, %bx
     jmp check_depth
 check_small:
     cmpw $800, MODE + 18
     jne mode_bad
     cmpw $600, MODE + 20
     jne mode_bad
-    movw $2, %bx
+    movw $6, %bx
 check_depth:
     cmpb $32, MODE + 25
     je check_layout
     cmpb $24, MODE + 25
     jne mode_bad
-    addw $4, %bx
+    addw $8, %bx
 check_layout:
     cmpl $0x100000, MODE + 40
     jb mode_bad
@@ -422,7 +434,7 @@ mask_ptr:    .word 0
 current_mode: .word 0
 scan_left:   .word 0
 choice:      .word 0
-candidates:  .word 0xffff, 0xffff, 0xffff, 0xffff
+candidates:  .word 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff
 drive:       .byte 0
 tries:       .byte 0
 disk_msg:    .asciz "HellOS: disk read failed"

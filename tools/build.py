@@ -7,10 +7,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import struct
+import zlib
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "build" / "0.2"
+OUT = ROOT / "build" / "0.3"
 SECTOR = 512
 STAGE2_SECTORS = 8
 KERNEL_LIMIT = 127 * SECTOR
@@ -87,6 +89,18 @@ def build(explicit: str | None) -> None:
         fd.write(boot)
         fd.write(stage2.ljust(STAGE2_SECTORS * SECTOR, b"\x00"))
         fd.write(kernel)
+        asset = ROOT / "assets" / "wallpaper.rgb565"
+        if asset.is_file():
+            pixels = asset.read_bytes()
+            if len(pixels) != 960 * 540 * 2:
+                raise RuntimeError("Wallpaper must be 960x540 RGB565")
+            header = struct.pack("<8sIIII", b"HELLOWP1", 960, 540, len(pixels), zlib.crc32(pixels))
+            fd.seek(136 * SECTOR)
+            fd.write(header.ljust(SECTOR, b"\x00"))
+            fd.write(pixels)
+            print("Packed verified wallpaper at LBA136")
+        else:
+            print("Wallpaper missing: using native background fallback")
         fd.truncate(DISK_SIZE)
     disk = OUT / "HellOS.img"
     tmp.replace(disk)
@@ -131,6 +145,7 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
 
 
 
