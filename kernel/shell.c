@@ -163,7 +163,7 @@ static void run(char *input) {
         if (no_args(input)) console_clear();
     } else if (equals(cmd, "version") || equals(cmd, "about")) {
         if (no_args(input))
-            console_write("HellOS 0.1 | i386 protected mode | BIOS boot | volatile RAM files\n");
+            console_write("HellOS 0.2 | i386 protected mode | BIOS boot | volatile RAM files\n");
     } else if (equals(cmd, "uptime")) {
         if (no_args(input)) {
             uint32_t ticks = timer_ticks();
@@ -205,7 +205,7 @@ void shell_init(void) {
     saw_return = false;
     uint8_t old = console_get_color();
     console_set_color(14, 0);
-    console_write("\nHellOS 0.1\n");
+    console_write("\nHellOS 0.2\n");
     console_set_color(old & 15u, old >> 4);
     console_write("Type help for commands. Storage is RAM only.\n\n");
     prompt();

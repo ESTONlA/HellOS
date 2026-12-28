@@ -7,10 +7,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "build"
+OUT = ROOT / "build" / "0.2"
 SECTOR = 512
+STAGE2_SECTORS = 8
 KERNEL_LIMIT = 127 * SECTOR
 DISK_SIZE = 16 * 1024 * 1024
 
@@ -38,7 +40,7 @@ def run(command, env):
 
 def build(explicit: str | None) -> None:
     tools, env, coff = toolchain(explicit)
-    OUT.mkdir(exist_ok=True)
+    OUT.mkdir(parents=True, exist_ok=True)
     obj = OUT / "obj"
     obj.mkdir(exist_ok=True)
     flags = ["-m32", "-march=i386", "-std=c11", "-Os", "-ffreestanding",
@@ -49,6 +51,9 @@ def build(explicit: str | None) -> None:
     boot_obj = obj / "boot.o"
     run([tools["as"], "--32", ROOT / "boot/boot.S", "-o", boot_obj], env)
     run([tools["objcopy"], "-O", "binary", "-j", ".text", boot_obj, OUT / "boot.bin"], env)
+    stage2_obj = obj / "stage2.o"
+    run([tools["as"], "--32", ROOT / "boot/stage2.S", "-o", stage2_obj], env)
+    run([tools["objcopy"], "-O", "binary", "-j", ".text", stage2_obj, OUT / "stage2.bin"], env)
     entry_obj = obj / "entry.o"
     irq_obj = obj / "interrupts.o"
     asm_flags = [] if coff else ["--defsym", "HELLOS_ELF=1"]
@@ -67,9 +72,12 @@ def build(explicit: str | None) -> None:
     run([tools["objcopy"], "-O", "binary", "-j", ".text", "-j", ".rodata", "-j", ".data",
          linked, OUT / "kernel.bin"], env)
     boot = (OUT / "boot.bin").read_bytes()
+    stage2 = (OUT / "stage2.bin").read_bytes()
     kernel = (OUT / "kernel.bin").read_bytes()
     if len(boot) != SECTOR or boot[-2:] != b"\x55\xaa":
         raise RuntimeError("Invalid BIOS boot sector")
+    if stage2[:6] != b"\xeb\x04H2OS" or not 6 <= len(stage2) <= STAGE2_SECTORS * SECTOR:
+        raise RuntimeError("Stage 2 marker or size invalid")
     if kernel[:6] != b"\xeb\x04HOS1":
         raise RuntimeError("Kernel entry marker missing; entry is not first")
     if not 6 <= len(kernel) <= KERNEL_LIMIT:
@@ -77,11 +85,12 @@ def build(explicit: str | None) -> None:
     tmp = OUT / "HellOS.img.tmp"
     with tmp.open("wb") as fd:
         fd.write(boot)
+        fd.write(stage2.ljust(STAGE2_SECTORS * SECTOR, b"\x00"))
         fd.write(kernel)
         fd.truncate(DISK_SIZE)
     disk = OUT / "HellOS.img"
     tmp.replace(disk)
-    print(f"Boot: {len(boot)} bytes; kernel: {len(kernel)} / {KERNEL_LIMIT} bytes")
+    print(f"Boot: {len(boot)} bytes; stage2: {len(stage2)} bytes; kernel: {len(kernel)} / {KERNEL_LIMIT} bytes")
     print(f"Disk: {disk} ({disk.stat().st_size} bytes)")
     print("SHA256:", hashlib.sha256(disk.read_bytes()).hexdigest())
 
@@ -96,12 +105,13 @@ def package_disks() -> None:
         return
     for fmt in ("vdi", "vmdk"):
         final = OUT / ("HellOS." + fmt)
-        temporary = OUT / ("HellOS." + fmt + ".tmp")
-        subprocess.run([qemu_img, "convert", "-f", "raw", "-O", fmt,
-                        str(raw), str(temporary)], check=True)
-        subprocess.run([qemu_img, "compare", "-f", "raw", "-F", fmt,
-                        str(raw), str(temporary)], check=True)
-        temporary.replace(final)
+        with tempfile.TemporaryDirectory(prefix="package-", dir=OUT) as staging:
+            temporary = Path(staging) / final.name
+            subprocess.run([qemu_img, "convert", "-f", "raw", "-O", fmt,
+                            str(raw), str(temporary)], check=True)
+            subprocess.run([qemu_img, "compare", "-f", "raw", "-F", fmt,
+                            str(raw), str(temporary)], check=True)
+            temporary.replace(final)
         print(f"Verified {fmt.upper()}: {final}")
 
 
@@ -121,5 +131,7 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
 
 

@@ -1,12 +1,22 @@
 #include <hellos/console.h>
+#include <hellos/framebuffer.h>
 #include <hellos/io.h>
-#include <stdbool.h>
 #include <stddef.h>
 
 enum { WIDTH = 80, HEIGHT = 25, UART = 0x3f8, CRTC = 0x3d4 };
-static volatile uint16_t *const cells = (volatile uint16_t *)0xb8000;
+enum { GLYPH_WIDTH = 8, GLYPH_HEIGHT = 16 };
+
+static volatile uint16_t *const vga_cells = (volatile uint16_t *)0xb8000;
+static uint16_t cells[WIDTH * HEIGHT];
 static uint8_t row, col, attr = 0x0e;
-static bool serial_ready, last_cr;
+static bool vga_active, serial_ready, last_cr, dirty;
+
+static const uint32_t colors[16] = {
+    0x101014, 0x2020aa, 0x00aa00, 0x00aaaa,
+    0xaa0000, 0xaa00aa, 0xaa5500, 0xaaaaaa,
+    0x555555, 0x5555ff, 0x55ff55, 0x55ffff,
+    0xff5555, 0xff55ff, 0xeab25d, 0xffffff
+};
 
 static void uart_init(void) {
     serial_ready = false;
@@ -44,6 +54,9 @@ static void serial_char(uint8_t ch) {
 }
 
 static void show_cursor(void) {
+    dirty = true;
+    if (!vga_active)
+        return;
     uint16_t location = (uint16_t)(row * WIDTH + col);
     outb(CRTC, 0x0f);
     outb(CRTC + 1, (uint8_t)location);
@@ -55,9 +68,16 @@ static uint16_t cell(uint8_t ch) {
     return (uint16_t)(((uint16_t)attr << 8) | ch);
 }
 
+static void store_cell(unsigned index, uint16_t value) {
+    cells[index] = value;
+    if (vga_active)
+        vga_cells[index] = value;
+    dirty = true;
+}
+
 static void clear_row(unsigned y) {
     for (unsigned x = 0; x < WIDTH; ++x)
-        cells[y * WIDTH + x] = cell(' ');
+        store_cell(y * WIDTH + x, cell(' '));
 }
 
 static void next_row(void) {
@@ -65,13 +85,13 @@ static void next_row(void) {
     if (++row < HEIGHT)
         return;
     for (unsigned i = 0; i < (HEIGHT - 1) * WIDTH; ++i)
-        cells[i] = cells[i + WIDTH];
+        store_cell(i, cells[i + WIDTH]);
     row = HEIGHT - 1;
     clear_row(row);
 }
 
 static void print_cell(uint8_t ch) {
-    cells[row * WIDTH + col] = cell(ch);
+    store_cell(row * WIDTH + col, cell(ch));
     if (++col == WIDTH)
         next_row();
 }
@@ -86,13 +106,16 @@ static void palette(uint8_t index, uint8_t r, uint8_t g, uint8_t b) {
 void console_init(void) {
     attr = 0x0e;
     uart_init();
-    palette(0, 4, 4, 5);
-    palette(14, 58, 44, 23);
-    palette(62, 58, 44, 23);
-    outb(CRTC, 0x0a);
-    outb(CRTC + 1, 0x0e);
-    outb(CRTC, 0x0b);
-    outb(CRTC + 1, 0x0f);
+    vga_active = !fb_boot_available();
+    if (vga_active) {
+        palette(0, 4, 4, 5);
+        palette(14, 58, 44, 23);
+        palette(62, 58, 44, 23);
+        outb(CRTC, 0x0a);
+        outb(CRTC + 1, 0x0e);
+        outb(CRTC, 0x0b);
+        outb(CRTC + 1, 0x0f);
+    }
     console_clear();
 }
 
@@ -104,7 +127,11 @@ void console_clear(void) {
 }
 
 void console_set_color(uint8_t fg, uint8_t bg) {
-    attr = (uint8_t)((fg & 15u) | ((bg & 7u) << 4));
+    uint8_t value = (uint8_t)((fg & 15u) | ((bg & 7u) << 4));
+    if (attr != value) {
+        attr = value;
+        dirty = true;
+    }
 }
 
 uint8_t console_get_color(void) {
@@ -142,7 +169,7 @@ void console_putc(char ch) {
             --row;
             col = WIDTH;
         }
-        cells[row * WIDTH + --col] = cell(' ');
+        store_cell(row * WIDTH + --col, cell(' '));
         serial_char('\b');
         serial_char(' ');
         serial_char('\b');
@@ -179,4 +206,59 @@ void console_write_dec(uint32_t value) {
     } while (value != 0);
     while (count != 0)
         console_putc(digits[--count]);
+}
+
+bool console_take_dirty(void) {
+    bool changed = dirty;
+    dirty = false;
+    return changed;
+}
+
+void console_render(int x, int y, int w, int h) {
+    if (!fb_available() || w <= 0 || h <= 0)
+        return;
+
+    int columns = w / GLYPH_WIDTH;
+    int rows = h / GLYPH_HEIGHT;
+    if (columns > WIDTH) columns = WIDTH;
+    if (rows > HEIGHT) rows = HEIGHT;
+
+    fb_clip(x, y, w, h);
+    fb_rect(x, y, w, h, colors[0]);
+    if (columns == 0 || rows == 0) {
+        fb_reset_clip();
+        return;
+    }
+
+    int first_row = row >= rows ? row - rows + 1 : 0;
+    int first_col = col >= columns ? col - columns + 1 : 0;
+    for (int dy = 0; dy < rows; ++dy) {
+        const uint16_t *line = cells + (first_row + dy) * WIDTH + first_col;
+        int py = y + dy * GLYPH_HEIGHT;
+        int dx = 0;
+
+        while (dx < columns) {
+            unsigned bg = (line[dx] >> 12) & 7u;
+            int end = dx + 1;
+            while (end < columns && ((line[end] >> 12) & 7u) == bg)
+                ++end;
+            if (bg != 0)
+                fb_rect(x + dx * GLYPH_WIDTH, py,
+                        (end - dx) * GLYPH_WIDTH, GLYPH_HEIGHT, colors[bg]);
+            dx = end;
+        }
+
+        for (dx = 0; dx < columns; ++dx) {
+            uint8_t ch = (uint8_t)line[dx];
+            if (ch != ' ' && ch != 0)
+                fb_char(x + dx * GLYPH_WIDTH, py, (char)ch,
+                        colors[(line[dx] >> 8) & 15u]);
+        }
+    }
+
+    uint32_t caret_color = colors[attr & 15u];
+    fb_rect(x + (col - first_col) * GLYPH_WIDTH,
+            y + (row - first_row) * GLYPH_HEIGHT + GLYPH_HEIGHT - 2,
+            GLYPH_WIDTH - 1, 2, caret_color);
+    fb_reset_clip();
 }

@@ -191,7 +191,7 @@ class Shell:
 
     def boot(self):
         banner = self.read_prompt()
-        require("HellOS 0.1" in banner, "Missing HellOS boot banner", banner)
+        require(("HellOS 0.1" in banner or "HellOS 0.2" in banner), "Missing HellOS boot banner", banner)
         require("Type help for commands." in banner, "Missing shell readiness text", banner)
         return banner
 
@@ -228,7 +228,7 @@ def run_suite(serial, monitor, screenshot=None):
     passed("BIOS image booted and real guest shell accepted input")
 
     result = shell.command("version")
-    require("HellOS 0.1" in result and "i386 protected mode" in result,
+    require(("HellOS 0.1" in result or "HellOS 0.2" in result) and "i386 protected mode" in result,
             "Unexpected kernel version", result)
     passed("kernel version and architecture")
 
@@ -350,7 +350,7 @@ def stop_process(process):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qemu", help="Path to qemu-system-i386 or qemu-system-x86_64")
-    parser.add_argument("--image", type=Path, default=ROOT / "build" / "HellOS.img")
+    parser.add_argument("--image", type=Path, default=ROOT / "build" / "0.2" / "HellOS.img")
     parser.add_argument("--format", choices=("raw", "vpc", "vdi", "vmdk"), default="raw",
                         help="Disk container format (vpc for a .vhd file)")
     parser.add_argument("--screenshot", type=Path, help="Optional real VGA screenshot path (.ppm or .png)")
@@ -410,3 +410,4 @@ if __name__ == "__main__":
     except (Failure, OSError, subprocess.SubprocessError) as exc:
         print(f"VM SMOKE FAIL: {exc}", file=sys.stderr)
         sys.exit(1)
+

@@ -205,7 +205,7 @@ def main():
         return
 
     project = Path(__file__).resolve().parent.parent
-    raw = args.raw or project / "build" / "HellOS.img"
+    raw = args.raw or project / "build" / "0.2" / "HellOS.img"
     vhd = args.vhd or raw.with_suffix(".vhd")
     try:
         result = verify_fixed(raw, vhd) if args.verify_only else package_fixed(raw, vhd)
@@ -218,3 +218,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

@@ -3,6 +3,8 @@
 #include <hellos/memory.h>
 #include <hellos/ramfs.h>
 #include <hellos/shell.h>
+#include <hellos/framebuffer.h>
+#include <hellos/desktop.h>
 
 void kernel_main(void) {
     console_init();
@@ -10,6 +12,8 @@ void kernel_main(void) {
 
     devices_init();
     console_write("INIT  Interrupts, PIT, keyboard\n");
+    if (mouse_available())
+        console_write("INPUT PS/2 mouse\n");
 
     memory_init();
     console_write("RAM   ");
@@ -19,15 +23,52 @@ void kernel_main(void) {
     ramfs_init();
     console_write("FS    Volatile RAM filesystem\n");
 
+    bool graphics = fb_init();
+    if (graphics) {
+        console_write("VBE   ");
+        console_write_dec((uint32_t)fb_width());
+        console_putc('x');
+        console_write_dec((uint32_t)fb_height());
+        console_write(" linear framebuffer\n");
+    } else {
+        console_write("VBE   Graphics unavailable; console mode\n");
+    }
+
     __asm__ volatile ("sti" ::: "memory");
     shell_init();
+    bool desktop = graphics && desktop_init();
 
     for (;;) {
-        char key = keyboard_getchar();
-        if (key)
+        char key;
+        unsigned limit = 128;
+        while (limit-- && (key = serial_getchar()) != 0)
             shell_feed(key);
-        else
-            __asm__ volatile ("hlt" ::: "memory");
+
+        limit = 128;
+        while (limit-- && (key = keyboard_getchar()) != 0) {
+            if (desktop)
+                desktop_key(key);
+            else
+                shell_feed(key);
+        }
+
+        HellosMouseEvent event;
+        limit = 128;
+        while (limit-- && mouse_get_event(&event)) {
+            if (desktop)
+                desktop_mouse(event.dx, event.dy, event.buttons);
+        }
+
+        if (desktop)
+            desktop_render_if_dirty();
+        else if (graphics && console_take_dirty()) {
+            fb_reset_clip();
+            fb_clear(0x101014);
+            console_render(8, 8, fb_width() - 16, fb_height() - 16);
+            fb_present();
+        }
+
+        __asm__ volatile ("hlt" ::: "memory");
     }
 }
 
