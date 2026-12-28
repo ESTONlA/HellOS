@@ -513,6 +513,17 @@ void fb_text(int x, int y, const char *text, uint32_t rgb)
 
 static void copy_words(volatile uint32_t *dest, const uint32_t *source, size_t words)
 {
+    // TCG loops over REP one word at a time. Batch ordinary loads/stores
+    // for the non-overlapping wallpaper and scanout copies.
+    while (words >= 8) {
+        dest[0] = source[0]; dest[1] = source[1];
+        dest[2] = source[2]; dest[3] = source[3];
+        dest[4] = source[4]; dest[5] = source[5];
+        dest[6] = source[6]; dest[7] = source[7];
+        source += 8;
+        dest += 8;
+        words -= 8;
+    }
     __asm__ volatile ("cld; rep movsl" : "+D"(dest), "+S"(source), "+c"(words) :: "memory", "cc");
 }
 
@@ -537,24 +548,24 @@ void fb_blit_rgb32(const uint32_t *source, int width, int height)
                    (size_t)(right - clip_left));
 }
 
-void fb_present(void)
+static void present_region(unsigned left, unsigned top, unsigned width, unsigned height)
 {
     if (!surface)
         return;
     volatile uint8_t *vram = (volatile uint8_t *)(uintptr_t)mode.physical;
-    if (native_rgb && mode.bpp == 32 && mode.pitch == mode.width * 4u) {
+    if (width == mode.width && height == mode.height && native_rgb && mode.bpp == 32 && mode.pitch == mode.width * 4u) {
         copy_words((volatile uint32_t *)vram, surface, mode.width * mode.height);
         return;
     }
     uint32_t bytes = mode.bpp / 8u;
-    for (uint32_t y = 0; y < mode.height; ++y) {
-        volatile uint8_t *dst = vram + y * mode.pitch;
-        const uint32_t *src = surface + y * mode.width;
+    for (uint32_t y = top; y < top + height; ++y) {
+        volatile uint8_t *dst = vram + y * mode.pitch + left * bytes;
+        const uint32_t *src = surface + y * mode.width + left;
         if (native_rgb && bytes == 4u) {
-            copy_words((volatile uint32_t *)dst, src, mode.width);
+            copy_words((volatile uint32_t *)dst, src, width);
             continue;
         }
-        for (uint32_t x = 0; x < mode.width; ++x) {
+        for (uint32_t x = 0; x < width; ++x) {
             uint32_t rgb = *src++;
             uint32_t pixel = native_rgb ? rgb :
                 red_lut[(rgb >> 16) & 255u] | green_lut[(rgb >> 8) & 255u] | blue_lut[rgb & 255u];
@@ -565,5 +576,71 @@ void fb_present(void)
                 dst[3] = (uint8_t)(pixel >> 24);
             dst += bytes;
         }
+    }
+}
+
+void fb_present(void)
+{
+    present_region(0, 0, mode.width, mode.height);
+}
+
+// Keep the backing surface cursor-free so motion only touches two small regions.
+void fb_cursor(int x, int y, bool full)
+{
+    static const char *const mask[] = {
+        "#          ",
+        "##         ",
+        "#*#        ",
+        "#**#       ",
+        "#***#      ",
+        "#****#     ",
+        "#*****#    ",
+        "#******#   ",
+        "#*******#  ",
+        "#********# ",
+        "#*********#",
+        "#*****#####",
+        "#**#**#    ",
+        "#*# #**#   ",
+        "##  #**#   ",
+        "#    ##    "
+    };
+    static unsigned old_x, old_y, old_w, old_h;
+    uint32_t saved[16][11];
+    if (!surface || x < 0 || y < 0 || x >= fb_width() || y >= fb_height())
+        return;
+    if (!full)
+        present_region(old_x, old_y, old_w, old_h);
+    old_x = x;
+    old_y = y;
+    old_w = bound(fb_width() - x, 0, 11);
+    old_h = bound(fb_height() - y, 0, 16);
+    uint32_t *base = surface + y * mode.width + x;
+    for (unsigned j = 0; j < old_h; ++j) {
+        uint32_t *row = base + j * mode.width;
+        for (unsigned i = 0; i < old_w; ++i) {
+            saved[j][i] = row[i];
+            if (mask[j][i] != ' ')
+                row[i] = mask[j][i] == '#' ? 0x091320 : 0xF5FAFF;
+        }
+    }
+    if (full)
+        fb_present();
+    else
+        present_region(x, y, old_w, old_h);
+    for (unsigned j = 0; j < old_h; ++j)
+        copy_words(base + j * mode.width, saved[j], old_w);
+}
+
+void fb_small(int x, int y, const char *s, uint32_t color)
+{
+    while (*s) {
+        unsigned c = (unsigned char)*s++;
+        if (c < 32 || c > 126) c = '?';
+        for (int j = 0; j < 7; ++j)
+            for (int i = 0; i < 5; ++i)
+                if (small_font[c-32][j] & (16u >> i))
+                    fb_pixel(x+i, y+j, color);
+        x += 6;
     }
 }

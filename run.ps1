@@ -22,8 +22,14 @@ $arguments = @("-no-user-config", "-machine", "pc,accel=tcg", "-m", "64", "-boot
     "-drive", "file=$disk,format=raw,if=ide,index=0,snapshot=on", "-nic", "none",
     "-rtc", "base=localtime", "-name", "HellOS $Version")
 if ($Version -eq "0.3") {
-    $python = Get-Command python.exe -ErrorAction Stop
-    & $python.Source tools/create_data.py
+    $python = Get-Command python.exe -ErrorAction SilentlyContinue
+    $localPython = Get-ChildItem "$env:LOCALAPPDATA/Programs/Python/Python*/python.exe" -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | Select-Object -First 1
+    if ($localPython -and (!$python -or $python.Source -like "*WindowsApps*")) {
+        & $localPython.FullName tools/create_data.py
+    } else {
+        & $python.Source tools/create_data.py
+    }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $data = (Resolve-Path "data/HellOS-data.img").Path.Replace(",", ",,")
     $arguments += @("-drive", "file=$data,format=raw,if=ide,index=1,cache=writeback")

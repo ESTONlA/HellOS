@@ -278,3 +278,19 @@ void shell_feed(char key) {
         console_putc(key);
     }
 }
+// Run a desktop shortcut without appending to a partially typed command.
+void shell_shortcut(const char *command) {
+    char input[16];
+    unsigned n = 0;
+    while (command[n] && n < sizeof(input)-1) {
+        input[n] = command[n];
+        ++n;
+    }
+    input[n] = 0;
+    console_putc('\n');
+    console_write(input);
+    console_putc('\n');
+    run(input);
+    prompt();
+    for (unsigned i = 0; i < used; ++i) console_putc(line[i]);
+}

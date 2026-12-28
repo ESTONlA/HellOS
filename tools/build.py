@@ -101,6 +101,11 @@ def build(explicit: str | None) -> None:
             print("Packed verified wallpaper at LBA136")
         else:
             print("Wallpaper missing: using native background fallback")
+        desktop = (ROOT / "assets/desktop.bin").read_bytes()
+        if len(desktop) != 286799 or desktop[:4] != b"HUI1":
+            raise RuntimeError("Invalid desktop atlas")
+        fd.seek(2304 * SECTOR)
+        fd.write(desktop)
         fd.truncate(DISK_SIZE)
     disk = OUT / "HellOS.img"
     tmp.replace(disk)

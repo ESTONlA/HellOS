@@ -1,26 +1,32 @@
+#include "hellos/ata.h"
+#include "hellos/memory.h"
+#include "hellos/ramfs.h"
+#include "hellos/shell.h"
+#include "hellos/wallpaper.h"
+#include "hellos/rtc.h"
 #include "hellos/desktop.h"
 #include "hellos/framebuffer.h"
 #include "hellos/apps.h"
 #include "hellos/console.h"
 #include "hellos/devices.h"
 
-#define TOP 28
-#define TASKBAR 32
-#define TITLE 26
-#define FOOT 10
+#define TOP 20
+#define TASKBAR 48
+#define TITLE 34
+#define FOOT 5
 #define EDGE 3
 
 #define C_BG 0x23282Au
 #define C_GRID 0x272D2Fu
-#define C_PANEL 0x333A3Cu
+#define C_PANEL 0x192939u
 #define C_LIGHT 0x697474u
 #define C_EDGE 0x424B4Du
 #define C_DARK 0x121617u
 #define C_CONTENT 0x171C1Du
-#define C_TEXT 0xD6DBD6u
+#define C_TEXT 0xE8F4FFu
 #define C_MUTED 0x96A5A3u
-#define C_AMBER 0xD4A55Cu
-#define C_ACTIVE 0x705B3Du
+#define C_AMBER 0xFF935Fu
+#define C_ACTIVE 0x20506Bu
 #define C_HOVER 0x505B5Cu
 
 typedef struct {
@@ -45,6 +51,8 @@ static int screen_w, screen_h;
 static int mouse_x, mouse_y;
 static uint8_t mouse_buttons;
 static int focused;
+static bool cursor_dirty, welcome=true;
+static int terminal_menu=-1;
 static bool menu_open, dirty, initialized, rendered;
 static int power_action;
 static int grab_app, grab_mode, grab_edges, grab_x, grab_y;
@@ -77,7 +85,7 @@ static Rect work_area(void) {
 }
 
 static int min_width(int app) {
-    return lesser(screen_w, app == APP_TERMINAL ? 646 : 312);
+    return lesser(screen_w, app == APP_TERMINAL ? 390 : 312);
 }
 
 static int min_height(int app) {
@@ -103,7 +111,7 @@ static Rect body_rect(Rect r) {
 }
 
 static Rect title_button(Rect r, int which) {
-    return (Rect){r.x + r.w - 27 - 24 * (CONTROL_CLOSE - which), r.y + 3, 22, 20};
+    return (Rect){r.x + r.w - 15 - 13 * (CONTROL_CLOSE - which), r.y, 13, 18};
 }
 
 static bool visible_window(int app) {
@@ -169,36 +177,50 @@ static void maximize_window(int app) {
     dirty = true;
 }
 
-static Rect shortcut_rect(int app) {
-    return (Rect){12, 42 + app * 72, 108, 64};
-}
-
 static Rect start_rect(void) {
-    return (Rect){4, screen_h - TASKBAR + 4, 108, 24};
+    return (Rect){0, 0, 24, TOP};
 }
 
-static Rect task_rect(int app) {
-    int width = lesser(144, (screen_w - 120 - 122 - 12) / APP_COUNT);
-    int slot = 0;
-    for (int i = 0; i < app; ++i) {
-        if (windows[i].open) {
-            ++slot;
-        }
-    }
-    return (Rect){120 + slot * (width + 4), screen_h - TASKBAR + 4, width, 24};
+enum { ITEMS = 11, SIDE = 5 };
+static const char *const labels[] = {
+    "Terminal","Files","System","Notes","Memory","Storage",
+    "Uptime","Directory","Help","About","Selftest"
+};
+static const char *const commands[] = {
+    "mem","storage","uptime","ls","help","about","selftest"
+};
+static const char *const sidebar[] = {"All apps","Programs","Tools","Restart","Halt"};
+static int category;
+
+static int dock_step(void) { return clamp(screen_w/31,34,46); }
+
+static Rect task_rect(int index) {
+    int step=dock_step();
+    return (Rect){(screen_w-ITEMS*step)/2+index*step,screen_h-42,step,36};
 }
 
 static Rect menu_rect(void) {
-    return (Rect){4, screen_h - TASKBAR - 216, 226, 216};
+    return (Rect){12,TOP,greater(440,screen_w*39/100),screen_h*44/100};
 }
 
 static Rect menu_item(int index) {
-    Rect r = menu_rect();
-    int y = r.y + 28 + index * 29;
-    if (index >= APP_COUNT) {
-        y += 6;
+    Rect r=menu_rect();
+    if (index >= ITEMS)
+        return (Rect){r.x+r.w-79,r.y+32+(index-ITEMS)*30,76,28};
+    if ((category==1 && index>=APP_COUNT) || (category==2 && index<APP_COUNT))
+        return (Rect){0,0,0,0};
+    int pos=index-(category==2?APP_COUNT:0);
+    int w=(r.w-88)/6;
+    return (Rect){r.x+5+pos%6*w,r.y+24+pos/6*68,w,66};
+}
+
+static void launch(int i) {
+    menu_open=false;
+    if (i<APP_COUNT) focus_window(i);
+    else {
+        focus_window(APP_TERMINAL);
+        shell_shortcut(commands[i-APP_COUNT]);
     }
-    return (Rect){r.x + 5, y, r.w - 10, 28};
 }
 
 static Rect power_rect(void) {
@@ -282,25 +304,10 @@ static void app_icon(int app, int x, int y, int scale) {
     }
 }
 
-static void logo(int x, int y, int scale, uint32_t color) {
-    icon_block(x, y, scale, 1, 1, 3, 14, color);
-    icon_block(x, y, scale, 12, 1, 3, 14, color);
-    icon_block(x, y, scale, 4, 6, 8, 3, color);
-    icon_block(x, y, scale, 0, 0, 6, 1, color);
-    icon_block(x, y, scale, 10, 15, 6, 1, color);
-}
-
-static void decimal(char *dst, int value) {
-    char tmp[10];
-    int n = 0;
-    do {
-        tmp[n++] = (char)('0' + value % 10);
-        value /= 10;
-    } while (value);
-    while (n) {
-        *dst++ = tmp[--n];
-    }
-    *dst = 0;
+static void glass(Rect r, int radius) {
+    fb_round_rect(r.x,r.y+3,r.w,r.h,radius,0x000611,100);
+    fb_round_rect(r.x,r.y,r.w,r.h,radius,0x81BDE4,68);
+    fb_round_rect(r.x+1,r.y+1,r.w-2,r.h-2,radius-1,0x263646,183);
 }
 
 static void two_digits(char *dst, uint32_t value) {
@@ -308,161 +315,305 @@ static void two_digits(char *dst, uint32_t value) {
     dst[1] = (char)('0' + value % 10u);
 }
 
-static void draw_workspace(void) {
-    fb_reset_clip();
-    fb_clear(C_BG);
-    for (int x = 136; x < screen_w; x += 32) {
-        fb_line(x, TOP, x, screen_h - TASKBAR - 1, C_GRID);
-    }
-    for (int y = TOP + 31; y < screen_h - TASKBAR; y += 32) {
-        fb_line(128, y, screen_w - 1, y, C_GRID);
-    }
-    fb_rect(0, 0, screen_w, TOP, C_CONTENT);
-    fb_line(0, TOP - 1, screen_w - 1, TOP - 1, C_EDGE);
-    logo(10, 6, 1, C_AMBER);
-    fb_text(34, 6, "HellOS  /  Workstation", C_TEXT);
-    char width[10], height[10];
-    decimal(width, screen_w);
-    decimal(height, screen_h);
-    int x = screen_w - 20 - text_width(height) - text_width(width) - 24;
-    fb_text(x, 6, width, C_MUTED);
-    x += text_width(width);
-    fb_text(x, 6, " x ", C_MUTED);
-    fb_text(x + 24, 6, height, C_MUTED);
+// Desktop atlas layout is shared with tools/prepare_desktop.py.
+static uint8_t *atlas;
 
-    fb_rect(8, TOP + 10, 116, work_area().h - 20, 0x202527u);
-    fb_line(124, TOP + 10, 124, screen_h - TASKBAR - 11, C_EDGE);
-    for (int app = 0; app < APP_COUNT; ++app) {
-        Rect r = shortcut_rect(app);
-        if (!menu_open && !power_action && hover(r)) {
-            fb_rect(r.x, r.y, r.w, r.h, C_PANEL);
-            fb_outline(r.x, r.y, r.w, r.h, C_EDGE);
+static char clock_text[]="00:00:00", short_time[]="00:00", day[]="00", year[]="0000";
+static const char *month="", *weekday="Uptime";
+static const uint32_t gold=0xFFBD48, blue=0x82B2EC;
+
+static void load_atlas(void) {
+    uint8_t *data=memory_alloc_pages(71);
+    if (!data) return;
+    for (unsigned i=0;i<561;i+=80) {
+        if (!ata_read_sectors(0,2304+i,i==560?1:80,data+i*512)) {
+            memory_free_pages(data,71);
+            return;
         }
-        app_icon(app, r.x + (r.w - 32) / 2, r.y + 4, 2);
-        text_center((Rect){r.x, r.y + 40, r.w, 20}, apps_title((DesktopApp)app), C_TEXT);
     }
-
-    int wx = screen_w - 168;
-    int wy = screen_h - TASKBAR - 88;
-    logo(wx + 96, wy - 4, 3, C_EDGE);
-    fb_text(wx, wy + 49, "HellOS   0.2", C_MUTED);
-    fb_text(wx, wy + 65, "Workstation 01", C_LIGHT);
+    if (data[0]=='H' && data[1]=='U' && data[2]=='I' && data[3]=='1')
+        atlas=data+4;
+    else memory_free_pages(data,71);
 }
 
-static void draw_control(Rect r, int control, bool maximized) {
-    uint32_t face = (!menu_open && !power_action && hover(r)) ? C_HOVER : C_PANEL;
-    bevel(r, face, true);
-    int x = r.x + r.w / 2;
-    int y = r.y + r.h / 2;
-    uint32_t color = control == CONTROL_CLOSE && hover(r) ? C_AMBER : C_TEXT;
-    if (control == CONTROL_MIN) {
-        fb_line(x - 5, y + 4, x + 5, y + 4, color);
-        fb_line(x - 5, y + 5, x + 5, y + 5, color);
-    } else if (control == CONTROL_MAX) {
-        if (maximized) {
-            fb_outline(x - 3, y - 6, 9, 8, color);
-            fb_rect(x - 6, y - 3, 9, 8, face);
-            fb_outline(x - 6, y - 3, 9, 8, color);
-        } else {
-            fb_outline(x - 5, y - 5, 11, 10, color);
-            fb_line(x - 5, y - 4, x + 5, y - 4, color);
-        }
-    } else {
-        fb_line(x - 5, y - 5, x + 5, y + 5, color);
-        fb_line(x + 5, y - 5, x - 5, y + 5, color);
+static int label(int x,int y,const char *str,int face,uint32_t color) {
+    if (!atlas) {
+        fb_text(x,y,str,color);
+        return x+text_width(str);
     }
+    static const int widths[]={12,40,48}, heights[]={16,46,88};
+    int w=widths[face], h=heights[face];
+    const uint8_t *base=atlas+ITEMS*4096+(face?96*193:0)+(face==2?96*1841:0);
+    while (*str) {
+        int n=(unsigned char)*str++-(face==2?48:32);
+        if (n<0 || n>=(face==2?11:96)) continue;
+        const uint8_t *g=base+n*(w*h+1);
+        for (int j=0;j<h;j++)
+            for (int i=0;i<w;i++) {
+                uint8_t a=g[1+j*w+i];
+                if (a) fb_blend_rect(x+i,y+j,1,1,color,a);
+            }
+        x+=*g;
+    }
+    return x;
+}
+
+static void number(char *out,unsigned n) {
+    char tmp[11];
+    int i=0;
+    do { tmp[i++]='0'+n%10; n/=10; } while(n);
+    while (i) *out++=tmp[--i];
+    *out=0;
+}
+
+static void update_clock(uint32_t seconds) {
+    static const char *const months[]={"January","February","March","April","May","June",
+        "July","August","September","October","November","December"};
+    static const char *const days[]={"Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"};
+    static const int offsets[]={0,3,2,5,0,3,5,1,4,6,2,4};
+    HellosDateTime t;
+    if (rtc_get_time(&t)) {
+        int y=t.year-(t.month<3);
+        weekday=days[(y+y/4-y/100+y/400+offsets[t.month-1]+t.day)%7];
+        month=months[t.month-1];
+        two_digits(day,t.day);
+        number(year,t.year);
+        two_digits(clock_text,t.hour);
+        two_digits(clock_text+3,t.minute);
+        two_digits(clock_text+6,t.second);
+    } else {
+        weekday="Uptime"; month=""; day[0]=year[0]=0;
+        two_digits(clock_text,seconds/3600);
+        two_digits(clock_text+3,seconds/60%60);
+        two_digits(clock_text+6,seconds%60);
+    }
+    for (int i=0;i<5;i++) short_time[i]=clock_text[i];
+}
+
+static int stat_line(int x,int y,const char *name,unsigned value,const char *unit) {
+    char digits[12];
+    number(digits,value);
+    x=label(x,y,name,0,gold);
+    x=label(x+5,y,digits,0,C_TEXT);
+    return label(x+2,y,unit,0,C_TEXT);
+}
+
+static void draw_workspace(uint32_t seconds) {
+    fb_reset_clip();
+    wallpaper_draw();
+    if (!rendered || seconds!=last_second) update_clock(seconds);
+    int x=screen_w/2-222, y=TOP;
+    fb_round_rect(x-2,y+2,448,116,4,0x000000,100);
+    fb_blend_rect(x,y,444,114,0xB6C5DE,39);
+    label(x+8,y+7,short_time,2,0xFAF8F5);
+    int end=label(x+205,y+7,day,1,gold);
+    end=label(end+7,y+18,month,0,C_TEXT);
+    label(end+4,y+18,year,0,C_TEXT);
+    label(x+215,y+44,weekday,1,C_TEXT);
+    unsigned total=memory_total_kib(), used=total-memory_free_kib();
+    stat_line(x+12,y+87,"RAM",used/1024,"MiB");
+    stat_line(x+112,y+87,"FILES",ramfs_count(),"");
+    stat_line(x+210,y+87,"UP",seconds/60,"min");
+    stat_line(x+320,y+87,"FREE",memory_free_kib()/1024,"MiB");
+
+    x=18; y=screen_h*39/100;
+    stat_line(x,y,"RAM",total?used*100/total:0,"%");
+    stat_line(x+145,y,"FILES",ramfs_count(),"");
+    fb_blend_rect(x,y+24,244,1,C_TEXT,88);
+    stat_line(x,y+34,"Used",used,"KiB");
+    stat_line(x,y+50,"Free",memory_free_kib(),"KiB");
+    label(x+145,y+34,"Storage",0,C_TEXT);
+    label(x+145,y+50,ramfs_persistent()?"Data disk":"RAM drive",0,C_TEXT);
+    fb_round_rect(x,y+86,92,32,3,0x239F57,232);
+    label(x+12,y+94,ramfs_persistent()?"Disk online":"RAM online",0,0xFFFFFF);
+}
+
+static void badge(int i,int x,int y,int radius) {
+    if (!atlas) {
+        app_icon(i<APP_COUNT?i:APP_TERMINAL,x-8,y-8,1);
+        return;
+    }
+    int size=2*radius;
+    const uint8_t *icon=atlas+i*4096;
+    for (int j=0;j<size;j++)
+        for (int k=0;k<size;k++) {
+            const uint8_t *p=icon+4*((j*32/size)*32+k*32/size);
+            if (p[3]) fb_blend_rect(x-radius+k,y-radius+j,1,1,
+                                     (p[0]<<16)|(p[1]<<8)|p[2],p[3]);
+        }
+}
+
+static void terminal_intro(Rect b) {
+    int x=b.x+7, y=b.y+7, right=x+b.w*43/100;
+    static const char *const art[]={
+        "       .----------.       ",
+        "     .--------------.     ",
+        "   .------------------.   ",
+        "  /-----+------ +-----/   ",
+        " /----/  /----/  /---/    ",
+        "/----/  /----/  /---/     ",
+        "----/  /----/  /----      ",
+        "---/          /-----      ",
+        "--/          /------      ",
+        "-/  /----/  /------/      ",
+        "/  /----/  /------/       ",
+        "  /----/  /------/        ",
+        " /----+--+------/         ",
+        "  '------------'          ",
+        "    '--------'            "
+    };
+    for (int i=0;i<15;i++) fb_small(x,y+i*11,art[i],blue);
+    label(right,y,"hellos@desktop",0,blue);
+    fb_blend_rect(right,y+18,100,1,blue,180);
+    label(right,y+21,"OS: HellOS 0.3   i386",0,blue);
+    label(right,y+35,"Kernel: HellOS 0.3",0,blue);
+    label(right,y+49,"Shell: HellOS CLI",0,blue);
+    int end=stat_line(right,y+63,"Display",screen_w,"x");
+    stat_line(end,y+63,"",screen_h,"");
+    label(right,y+77,"Desktop: HellOS",0,blue);
+    label(right,y+91,"Font: Lato / BIOS",0,blue);
+    label(right,y+105,"Icons: Icons8",0,blue);
+    stat_line(right,y+119,"Memory",memory_total_kib()/1024,"MiB");
+    stat_line(right,y+133,"Uptime",timer_ticks()/HELLOS_TICK_HZ,"s");
+    label(right,y+147,ramfs_persistent()?"Storage: Data disk":"Storage: RAM drive",0,blue);
+    static const uint32_t palette[]={0x303238,0xED4046,0x70D632,0xFFD23A,
+        0x5387BF,0x9E597E,0x43A7AE,0xDDE0DF};
+    for (int i=0;i<8;i++) {
+        fb_rect(right+i*17,y+166,17,11,palette[i]);
+        fb_rect(right+i*17,y+177,17,11,palette[i]);
+        fb_blend_rect(right+i*17,y+177,17,11,0xFFFFFF,68);
+    }
+
+}
+
+static const char *const actions[]={"File","Edit","View","Search","Terminal","Help"};
+static const char *const options[]={"Open files","Open notes","System info","List files","Show uptime","Shell help"};
+static const int action_ids[]={1,3,2,7,6,8};
+static Rect tool_rect(Rect r,int i) {
+    static const int offsets[]={4,32,62,99,145,200,243};
+    return (Rect){r.x+offsets[i],r.y+17,offsets[i+1]-offsets[i],17};
+}
+
+static Rect option_rect(Rect r,int i) {
+    return (Rect){tool_rect(r,i).x,r.y+TITLE,108,26};
 }
 
 static void draw_window(int app) {
-    Rect r = window_rect(app), body = body_rect(r), area = work_area();
-    bool active = focused == app && !power_action && !menu_open;
-    fb_clip(area.x, area.y, area.w, area.h);
-    if (!windows[app].maximized) {
-        fb_rect(r.x + 4, r.y + 4, r.w, r.h, 0x181C1Eu);
-    }
-    bevel(r, C_PANEL, true);
-    fb_rect(r.x + 2, r.y + 2, r.w - 4, TITLE - 3, active ? C_ACTIVE : C_EDGE);
-    if (active) {
-        fb_rect(r.x + 2, r.y + 2, 2, TITLE - 3, C_AMBER);
-    }
-    app_icon(app, r.x + 8, r.y + 5, 1);
-    fb_text(r.x + 30, r.y + 5, apps_title((DesktopApp)app), C_TEXT);
-    draw_control(title_button(r, CONTROL_MIN), CONTROL_MIN, false);
-    draw_control(title_button(r, CONTROL_MAX), CONTROL_MAX, windows[app].maximized);
-    draw_control(title_button(r, CONTROL_CLOSE), CONTROL_CLOSE, false);
-    fb_rect(body.x, body.y, body.w, body.h, C_CONTENT);
-    fb_clip(body.x, body.y, body.w, body.h);
-    apps_draw((DesktopApp)app, body.x, body.y, body.w, body.h, focused == app);
-    fb_clip(area.x, area.y, area.w, area.h);
-    fb_line(r.x + 2, body.y - 1, r.x + r.w - 3, body.y - 1, C_DARK);
-    fb_line(r.x + 2, r.y + r.h - FOOT, r.x + r.w - 3, r.y + r.h - FOOT, C_EDGE);
-    if (!windows[app].maximized) {
-        for (int k = 3; k <= 9; k += 3) {
-            fb_line(r.x + r.w - k - 1, r.y + r.h - 2,
-                    r.x + r.w - 2, r.y + r.h - k - 1, C_MUTED);
+    Rect r=window_rect(app), b=body_rect(r);
+    bool terminal=app==APP_TERMINAL;
+    fb_round_rect(r.x-4,r.y+3,r.w+8,r.h+4,7,0x000000,104);
+    fb_round_rect(r.x,r.y,r.w,r.h,5,0x121215,terminal?204:255);
+    fb_round_rect(r.x,r.y,r.w,TITLE,5,0x333643,255);
+    fb_rect(r.x,r.y+17,r.w,17,0x242833);
+    if (terminal) {
+        for (int i=0;i<6;i++) {
+            Rect t=tool_rect(r,i);
+            label(t.x+4,t.y,actions[i],0,hover(t)?gold:0xCDD3DE);
         }
+    } else label(r.x+10,r.y+8,apps_title(app),0,C_TEXT);
+    static const uint32_t lights[]={0xFFCA39,0x46CF78,0xF24D64};
+    for (int i=0;i<3;i++) {
+        Rect t=title_button(r,i);
+        fb_round_rect(t.x+2,t.y+4,9,9,4,hover(t)?C_TEXT:lights[i],255);
     }
+    fb_clip(b.x,b.y,b.w,b.h);
+    if (terminal) {
+        int room=console_compact(b.x+3,b.y+2,b.w-10,b.h-4);
+        if (room<196) welcome=false;
+        if (welcome) terminal_intro(b);
+    }
+    else apps_draw(app,b.x,b.y,b.w,b.h,focused==app);
     fb_reset_clip();
+    if (terminal) {
+        if (terminal_menu>=0 && focused==app) {
+            Rect opt=option_rect(r,terminal_menu);
+            fb_rect(opt.x,opt.y,opt.w,opt.h,0x343C4D);
+            label(opt.x+8,opt.y+5,options[terminal_menu],0,C_TEXT);
+        }
+        fb_rect(r.x+r.w-6,b.y,5,b.h,0x2C303A);
+        fb_rect(r.x+r.w-5,b.y+12,3,b.h-16,0x757D91);
+    }
 }
 
-static void draw_taskbar(uint32_t seconds) {
-    Rect bar = {0, screen_h - TASKBAR, screen_w, TASKBAR};
-    bevel(bar, C_PANEL, true);
-    Rect start = start_rect();
-    bevel(start, menu_open ? C_ACTIVE : hover(start) ? C_HOVER : C_PANEL, !menu_open);
-    logo(start.x + 7, start.y + 4, 1, C_AMBER);
-    fb_text(start.x + 32, start.y + 4, "Menu", C_TEXT);
-    fb_line(116, bar.y + 4, 116, bar.y + bar.h - 5, C_DARK);
-
-    for (int app = 0; app < APP_COUNT; ++app) {
-        if (!windows[app].open) {
-            continue;
-        }
-        Rect r = task_rect(app);
-        bool active = focused == app && visible_window(app);
-        uint32_t face = active ? C_ACTIVE : hover(r) ? C_HOVER : C_PANEL;
-        bevel(r, face, !active);
-        fb_clip(r.x + 2, r.y + 1, r.w - 4, r.h - 2);
-        app_icon(app, r.x + 5, r.y + 4, 1);
-        fb_text(r.x + 26, r.y + 4, apps_title((DesktopApp)app),
-                windows[app].minimized ? C_MUTED : C_TEXT);
-        fb_reset_clip();
+static void draw_taskbar(void) {
+    fb_rect(0,0,screen_w,TOP,0x20212C);
+    for (int i=0;i<4;i++) fb_rect(5+i%2*8,3+i/2*8,6,6,C_TEXT);
+    for (int i=0;i<APP_COUNT;i++) if (windows[i].open) {
+        int x=32+i*100;
+        badge(i,x+10,10,9);
+        if (focused==i) fb_rect(x,0,98,1,blue);
     }
+    int x=screen_w-390;
+    for (int i=0;i<4;i++) {
+        fb_rect(x+i*26,3,24,14,i==0?0x505568:0x303340);
+        if (i==focused) fb_outline(x+i*26,3,24,14,blue);
+    }
+    for (int i=0;i<4;i++) badge(i+4,x+120+18*i,10,8);
+    x=label(screen_w-194,2,weekday,0,C_TEXT);
+    x=label(x+4,2,month,0,C_TEXT);
+    x=label(x+3,2,day,0,C_TEXT);
+    label(x+5,2,short_time,0,C_TEXT);
 
-    char uptime[] = "UP 00:00:00";
-    two_digits(uptime + 3, seconds / 3600u);
-    two_digits(uptime + 6, seconds / 60u % 60u);
-    two_digits(uptime + 9, seconds % 60u);
-    Rect clock = {screen_w - 116, bar.y + 4, 110, 24};
-    bevel(clock, C_CONTENT, false);
-    text_center(clock, uptime, C_MUTED);
+    for (int i=0;i<ITEMS;i++) {
+        Rect r=task_rect(i);
+        int center=r.x+r.w/2;
+        bool hot=hover(r) && !power_action;
+        badge(i,center,r.y+(hot?11:19),hot?18:16);
+        if (i<APP_COUNT && windows[i].open)
+            fb_round_rect(center-2,screen_h-4,4,4,2,C_TEXT,255);
+        if (hot) {
+            Rect tip={center-48,r.y-35,96,24};
+            glass(tip,6);
+            text_center(tip,labels[i],C_TEXT);
+        }
+    }
 }
 
 static void draw_menu(void) {
-    Rect r = menu_rect();
-    fb_rect(r.x + 3, r.y + 3, r.w, r.h, C_DARK);
-    bevel(r, C_PANEL, true);
-    fb_rect(r.x + 3, r.y + 3, r.w - 6, 22, C_ACTIVE);
-    fb_text(r.x + 12, r.y + 6, "HellOS", C_TEXT);
-    for (int i = 0; i < APP_COUNT + 2; ++i) {
-        Rect item = menu_item(i);
-        if (hover(item)) {
-            fb_rect(item.x, item.y, item.w, item.h, C_HOVER);
-        }
-        if (i < APP_COUNT) {
-            app_icon(i, item.x + 5, item.y + 6, 1);
-            fb_text(item.x + 32, item.y + 6, apps_title((DesktopApp)i), C_TEXT);
+    Rect r=menu_rect();
+    glass(r,8);
+    fb_small(r.x+13,r.y+10,"Applications",C_MUTED);
+    fb_blend_rect(r.x+r.w-82,r.y+25,1,r.h-36,C_TEXT,40);
+    for (int i=0;i<4;i++)
+        fb_round_rect(r.x+r.w-72+i*17,r.y+6,12,12,6,
+                      i==3?0xF37968:i==0?0x8DCF77:0xA3BBDD,255);
+    for (int i=0;i<ITEMS+SIDE;i++) {
+        Rect item=menu_item(i);
+        if (!item.w) continue;
+        if (hover(item) || i==ITEMS+category)
+            fb_round_rect(item.x,item.y,item.w,item.h,6,C_ACTIVE,195);
+        if (i<ITEMS) {
+            int x=item.x+item.w/2;
+            badge(i,x,item.y+22,18);
+            fb_small(x-text_width(labels[i])*3/8,item.y+50,labels[i],C_TEXT);
         } else {
-            fb_text(item.x + 32, item.y + 6, i == APP_COUNT ? "Restart..." : "Halt machine...", C_TEXT);
-            fb_outline(item.x + 8, item.y + 7, 10, 10, C_MUTED);
-            if (i == APP_COUNT) {
-                fb_line(item.x + 13, item.y + 4, item.x + 13, item.y + 10, C_AMBER);
-            }
-        }
-        if (i == APP_COUNT - 1) {
-            fb_line(r.x + 6, item.y + item.h + 3, r.x + r.w - 7, item.y + item.h + 3, C_DARK);
+            fb_small(item.x+8,item.y+10,sidebar[i-ITEMS],C_TEXT);
         }
     }
+    for (int i=0;i<3;i++)
+        fb_round_rect(r.x+r.w/2-13+i*11,r.y+r.h-13,6,6,3,
+                      category==i?C_TEXT:C_LIGHT,255);
+}
+
+static int hover_target(void) {
+    if (power_action)
+        return hover(power_button(true))?1:hover(power_button(false))?2:0;
+    if (hover(start_rect())) return 3;
+    if (visible_window(APP_TERMINAL))
+        for (int i=0;i<6;i++)
+            if (hover(tool_rect(window_rect(APP_TERMINAL),i))) return 80+i;
+    if (menu_open && hover(menu_rect())) {
+        for (int i=0;i<ITEMS+SIDE;i++)
+            if (hover(menu_item(i))) return 10+i;
+        return 0;
+    }
+    for (int i=0;i<ITEMS;i++)
+        if (hover(task_rect(i))) return 30+i;
+    for (int i=0;i<APP_COUNT;i++)
+        if (visible_window(i))
+            for (int j=0;j<3;j++)
+                if (hover(title_button(window_rect(i),j))) return 50+i*3+j;
+    return 0;
 }
 
 static void draw_power(void) {
@@ -480,51 +631,21 @@ static void draw_power(void) {
     text_center(yes, power_action == POWER_RESTART ? "Restart" : "Halt", C_TEXT);
 }
 
-static void draw_cursor(void) {
-    static const char *const mask[] = {
-        "#          ",
-        "##         ",
-        "#*#        ",
-        "#**#       ",
-        "#***#      ",
-        "#****#     ",
-        "#*****#    ",
-        "#******#   ",
-        "#*******#  ",
-        "#********# ",
-        "#*********#",
-        "#*****#####",
-        "#**#**#    ",
-        "#*# #**#   ",
-        "##  #**#   ",
-        "#    ##    "
-    };
-    for (int y = 0; y < 16; ++y) {
-        for (int x = 0; x < 11; ++x) {
-            char pixel = mask[y][x];
-            if (pixel != ' ') {
-                fb_pixel(mouse_x + x, mouse_y + y, pixel == '#' ? C_DARK : 0xEEECE1u);
-            }
-        }
-    }
-}
-
 static void render_scene(uint32_t seconds) {
-    draw_workspace();
+    draw_workspace(seconds);
     for (int i = 0; i < APP_COUNT; ++i) {
         if (visible_window(order[i])) {
             draw_window(order[i]);
         }
     }
-    draw_taskbar(seconds);
+    draw_taskbar();
     if (menu_open) {
         draw_menu();
     }
     if (power_action) {
         draw_power();
     }
-    draw_cursor();
-    fb_present();
+    fb_cursor(mouse_x, mouse_y, true);
 }
 
 static void confirm_power(void) {
@@ -600,6 +721,8 @@ static void update_grab(void) {
 }
 
 static void on_left_press(void) {
+    int previous_menu=terminal_menu;
+    terminal_menu=-1;
     dirty = true;
     if (power_action) {
         if (hover(power_button(false))) {
@@ -609,31 +732,40 @@ static void on_left_press(void) {
         }
         return;
     }
+    if (mouse_y<TOP && mouse_x>=32 && mouse_x<32+100*APP_COUNT) {
+        int i=(mouse_x-32)/100;
+        if (windows[i].open) {
+            menu_open=false;
+            if (focused==i) minimize_window(i);
+            else focus_window(i);
+            return;
+        }
+    }
     if (hover(start_rect())) {
         menu_open = !menu_open;
         end_grab();
         return;
     }
     if (menu_open) {
-        for (int i = 0; i < APP_COUNT + 2; ++i) {
-            if (hover(menu_item(i))) {
-                menu_open = false;
-                if (i < APP_COUNT) {
-                    focus_window(i);
-                } else {
-                    power_action = i == APP_COUNT ? POWER_RESTART : POWER_HALT;
-                }
-                return;
+        for (int i=0;i<ITEMS+SIDE;i++) {
+            if (!hover(menu_item(i))) continue;
+            if (i<ITEMS) launch(i);
+            else if (i<ITEMS+3) category=i-ITEMS;
+            else {
+                menu_open=false;
+                power_action=i==ITEMS+3?POWER_RESTART:POWER_HALT;
             }
+            return;
         }
-        if (!hover(menu_rect())) {
-            menu_open = false;
-        }
-        return;
+
+        if (hover(menu_rect())) return;
+        menu_open = false;
+        if (mouse_y < screen_h - TASKBAR) return;
     }
 
-    for (int app = 0; app < APP_COUNT; ++app) {
-        if (windows[app].open && hover(task_rect(app))) {
+    for (int app = 0; app < ITEMS; ++app) {
+        if (hover(task_rect(app))) {
+            if (app >= APP_COUNT) { launch(app); return; }
             if (visible_window(app) && focused == app) {
                 minimize_window(app);
             } else {
@@ -661,6 +793,16 @@ static void on_left_press(void) {
         if (hover(title_button(r, CONTROL_MIN))) {
             minimize_window(app);
             return;
+        }
+        if (app==APP_TERMINAL) {
+            if (previous_menu>=0 && hover(option_rect(r,previous_menu))) {
+                launch(action_ids[previous_menu]);
+                return;
+            }
+            for (int k=0;k<6;k++) if (hover(tool_rect(r,k))) {
+                terminal_menu=previous_menu==k?-1:k;
+                return;
+            }
         }
         if (mouse_y < r.y + TITLE) {
             uint32_t now = timer_ticks();
@@ -691,12 +833,8 @@ static void on_left_press(void) {
         }
         return;
     }
-    for (int app = 0; app < APP_COUNT; ++app) {
-        if (hover(shortcut_rect(app))) {
-            focus_window(app);
-            return;
-        }
-    }
+
+
     focused = -1;
 }
 
@@ -708,7 +846,7 @@ bool desktop_init(void) {
     }
 
     Rect defaults[APP_COUNT] = {
-        {132, 62, lesser(760, screen_w - 148), lesser(490, screen_h - 124)},
+        {screen_w*56/100, screen_h*31/100, screen_w*38/100, screen_h*46/100},
         {180, 95, 520, 358},
         {248, 128, 420, 320},
         {202, 88, 600, 380}
@@ -718,16 +856,18 @@ bool desktop_init(void) {
         order[i] = i;
     }
     mouse_x = screen_w / 2;
-    mouse_y = screen_h / 2;
+    mouse_y = screen_h * 2 / 3;
     mouse_buttons = 0;
     focused = -1;
     last_title_app = -1;
     end_grab();
     power_action = POWER_NONE;
     menu_open = false;
+    load_atlas();
     initialized = true;
     rendered = false;
     dirty = true;
+    console_desktop_prompt();
     apps_init();
     focus_window(APP_TERMINAL);
     return true;
@@ -746,6 +886,10 @@ void desktop_key(char key) {
         }
         return;
     }
+    if (!menu_open && focused < 0 && key >= 32 && key <= 126) {
+        menu_open = false;
+        focus_window(APP_TERMINAL);
+    }
     if (menu_open) {
         if (key == 27) {
             menu_open = false;
@@ -754,6 +898,12 @@ void desktop_key(char key) {
         return;
     }
     if (visible_window(focused)) {
+        if (terminal_menu>=0 && key==27) {
+            terminal_menu=-1;
+            dirty=true;
+            return;
+        }
+        terminal_menu=-1;
         apps_key((DesktopApp)focused, key);
         dirty = true;
     }
@@ -768,11 +918,13 @@ void desktop_mouse(int dx, int dy, uint8_t buttons) {
     bool moved = x != mouse_x || y != mouse_y;
     bool was_left = (mouse_buttons & HELLOS_MOUSE_LEFT) != 0;
     bool left = (buttons & HELLOS_MOUSE_LEFT) != 0;
+    int previous = hover_target();
     mouse_x = x;
     mouse_y = y;
     mouse_buttons = buttons;
     if (moved) {
-        dirty = true;
+        cursor_dirty = true;
+        if (previous != hover_target() || grab_mode != DRAG_NONE) dirty = true;
         if (was_left && grab_mode != DRAG_NONE) {
             update_grab();
         }
@@ -799,10 +951,16 @@ bool desktop_render_if_dirty(void) {
     if (!rendered || seconds != last_second) {
         dirty = true;
     }
-    if (!dirty || (rendered && now - last_draw < 4u)) {
+    if (!dirty || (rendered && now - last_draw < 2u)) {
+        if (rendered && cursor_dirty) {
+            fb_cursor(mouse_x, mouse_y, false);
+            cursor_dirty = false;
+            return true;
+        }
         return false;
     }
 
+    cursor_dirty = false;
     render_scene(seconds);
     last_draw = now;
     last_second = seconds;

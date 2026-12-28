@@ -14,6 +14,8 @@ void console_set_color(uint8_t fg, uint8_t bg);
 uint8_t console_get_color(void);
 void console_set_cursor(uint8_t row, uint8_t col);
 void console_render(int x, int y, int w, int h);
+int console_compact(int x,int y,int width,int height);
+void console_desktop_prompt(void);
 bool console_take_dirty(void);
 
 #endif

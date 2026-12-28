@@ -262,3 +262,37 @@ void console_render(int x, int y, int w, int h) {
             GLYPH_WIDTH - 1, 2, caret_color);
     fb_reset_clip();
 }
+
+// Compact graphical terminal. Wrap each occupied console row to the
+// current window width, keeping the caret and most recent output visible.
+int console_compact(int x,int y,int width,int height) {
+    int cols=width/6;
+    if (cols<1) return 0;
+    int bottom=y+height, py=bottom-12;
+    for (int r=row;r>=0 && py>=y;r--) {
+        int length=WIDTH;
+        while (length>0 && (uint8_t)cells[r*WIDTH+length-1]==' ') --length;
+        if (r==row && length<=col) length=col+1;
+        int lines=length?(length+cols-1)/cols:1;
+        for (int k=lines-1;k>=0 && py>=y;--k,py-=12) {
+            for (int j=0;j<cols && k*cols+j<length;j++) {
+                int index=k*cols+j;
+                uint16_t cell_value=cells[r*WIDTH+index];
+                char text[2]={(char)cell_value,0};
+                unsigned fg=(cell_value>>8)&15;
+                if (text[0]!=' ')
+                    fb_small(x+j*6,py+2,text,fg==14?0x92B8EA:colors[fg]);
+                if (r==row && index==col)
+                    fb_rect(x+j*6,py,5,11,0x82B2EC);
+            }
+        }
+    }
+    return py+12-y;
+}
+
+void console_desktop_prompt(void) {
+    // Preserve the live shell prompt while removing the boot log from the GUI.
+    for (unsigned i=0;i<WIDTH;i++) cells[i]=cells[row*WIDTH+i];
+    for (unsigned i=1;i<HEIGHT;i++) clear_row(i);
+    row=0;
+}
