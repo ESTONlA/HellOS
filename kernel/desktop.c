@@ -183,7 +183,7 @@ static Rect start_rect(void) {
 
 enum { ITEMS = 11, SIDE = 5 };
 static const char *const labels[] = {
-    "Terminal","Files","System","Notes","Memory","Storage",
+    "Terminal","Files","Settings","Notes","Memory","Storage",
     "Uptime","Directory","Help","About","Selftest"
 };
 static const char *const commands[] = {
@@ -192,7 +192,7 @@ static const char *const commands[] = {
 static const char *const sidebar[] = {"All apps","Programs","Tools","Restart","Halt"};
 static int category;
 
-static int dock_step(void) { return clamp(screen_w/31,34,46); }
+static int dock_step(void) { return clamp(screen_w/29,34,46); }
 
 static Rect task_rect(int index) {
     int step=dock_step();
@@ -402,13 +402,17 @@ static void draw_workspace(uint32_t seconds) {
     fb_reset_clip();
     wallpaper_draw();
     if (!rendered || seconds!=last_second) update_clock(seconds);
-    int x=screen_w/2-222, y=TOP;
-    fb_round_rect(x-2,y+2,448,116,4,0x000000,100);
-    fb_blend_rect(x,y,444,114,0xB6C5DE,39);
+    int x=screen_w/2-254, y=TOP;
+    fb_blend_rect(x-2,y,2,114,0x000000,42);
+    fb_blend_rect(x,y,474,114,0xFAE6DB,22);
+    fb_blend_rect(x-2,y+114,478,3,0x000000,76);
+    fb_blend_rect(x-1,y+117,476,2,0x000000,32);
+    label(x+9,y+8,short_time,2,0x6E686D);
     label(x+8,y+7,short_time,2,0xFAF8F5);
     int end=label(x+205,y+7,day,1,gold);
     end=label(end+7,y+18,month,0,C_TEXT);
     label(end+4,y+18,year,0,C_TEXT);
+    label(x+216,y+45,weekday,1,0x6E686D);
     label(x+215,y+44,weekday,1,C_TEXT);
     unsigned total=memory_total_kib(), used=total-memory_free_kib();
     stat_line(x+12,y+87,"RAM",used/1024,"MiB");
@@ -416,16 +420,6 @@ static void draw_workspace(uint32_t seconds) {
     stat_line(x+210,y+87,"UP",seconds/60,"min");
     stat_line(x+320,y+87,"FREE",memory_free_kib()/1024,"MiB");
 
-    x=18; y=screen_h*39/100;
-    stat_line(x,y,"RAM",total?used*100/total:0,"%");
-    stat_line(x+145,y,"FILES",ramfs_count(),"");
-    fb_blend_rect(x,y+24,244,1,C_TEXT,88);
-    stat_line(x,y+34,"Used",used,"KiB");
-    stat_line(x,y+50,"Free",memory_free_kib(),"KiB");
-    label(x+145,y+34,"Storage",0,C_TEXT);
-    label(x+145,y+50,ramfs_persistent()?"Data disk":"RAM drive",0,C_TEXT);
-    fb_round_rect(x,y+86,92,32,3,0x239F57,232);
-    label(x+12,y+94,ramfs_persistent()?"Disk online":"RAM online",0,0xFFFFFF);
 }
 
 static void badge(int i,int x,int y,int radius) {
@@ -502,9 +496,9 @@ static void draw_window(int app) {
     Rect r=window_rect(app), b=body_rect(r);
     bool terminal=app==APP_TERMINAL;
     fb_round_rect(r.x-4,r.y+3,r.w+8,r.h+4,7,0x000000,104);
-    fb_round_rect(r.x,r.y,r.w,r.h,5,0x121215,terminal?204:255);
-    fb_round_rect(r.x,r.y,r.w,TITLE,5,0x333643,255);
-    fb_rect(r.x,r.y+17,r.w,17,0x242833);
+    fb_round_rect(r.x,r.y,r.w,r.h,5,0x0B0B0C,terminal?211:255);
+    fb_round_rect(r.x,r.y,r.w,TITLE,5,0x30343E,255);
+    fb_rect(r.x,r.y+17,r.w,17,0x252A32);
     if (terminal) {
         for (int i=0;i<6;i++) {
             Rect t=tool_rect(r,i);
@@ -848,7 +842,7 @@ bool desktop_init(void) {
     Rect defaults[APP_COUNT] = {
         {screen_w*56/100, screen_h*31/100, screen_w*38/100, screen_h*46/100},
         {180, 95, 520, 358},
-        {248, 128, 420, 320},
+        {248, 128, 460, 360},
         {202, 88, 600, 380}
     };
     for (int i = 0; i < APP_COUNT; ++i) {

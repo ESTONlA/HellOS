@@ -5,6 +5,7 @@
 #include <hellos/memory.h>
 #include <hellos/ramfs.h>
 #include <hellos/shell.h>
+#include <hellos/wallpaper.h>
 #include <stddef.h>
 #include <cpuid.h>
 
@@ -41,6 +42,9 @@ static enum NoteAction note_pending;
 static const char *notes_status;
 static bool notes_error;
 static char cpu_vendor[13];
+static bool settings_wallpaper;
+static const char *wallpaper_status;
+static bool wallpaper_error;
 
 static int min_i(int a, int b) { return a < b ? a : b; }
 static int max_i(int a, int b) { return a > b ? a : b; }
@@ -574,11 +578,61 @@ static void draw_system(int x, int y, int w, int h) {
     }
 }
 
+static Rect settings_tab(int x, int y, bool wallpaper) {
+    return (Rect){ x + (wallpaper ? 114 : 8), y + 6, wallpaper ? 104 : 102, 24 };
+}
+
+static Rect wallpaper_option(int x, int y, int w, unsigned index) {
+    return (Rect){ x + 12, y + 60 + (int)index * 36, w - 24, 30 };
+}
+
+static void draw_settings(int x, int y, int w, int h) {
+    if (w < 240 || h < 190) {
+        fit_text(x + 6, y + 6, w - 12, "Window too small", MUTED);
+        return;
+    }
+    button(settings_tab(x, y, false), "System", !settings_wallpaper, false);
+    button(settings_tab(x, y, true), "Wallpaper", settings_wallpaper, false);
+    fb_rect(x + 8, y + 35, w - 16, 1, EDGE);
+    if (!settings_wallpaper) {
+        draw_system(x, y + 40, w, h - 40);
+        return;
+    }
+    static const char *const names[] = { "Autumn", "Galaxy", "Default gradient" };
+    fit_text(x + 12, y + 42, w - 24, "Desktop background", ACCENT);
+    for (unsigned i = 0; i < 3; ++i)
+        button(wallpaper_option(x, y, w, i), names[i], (WallpaperTheme)i == wallpaper_current(), false);
+    if (h >= 190)
+        fit_text(x + 12, y + 171, w - 24,
+                 wallpaper_status ? wallpaper_status : "Choose a wallpaper to apply it.",
+                 wallpaper_error ? RED : MUTED);
+}
+
+static void click_settings(int x, int y, int w, int h, int mx, int my) {
+    if (w < 240 || h < 190) return;
+    if (inside(settings_tab(x, y, false), mx, my)) settings_wallpaper = false;
+    else if (inside(settings_tab(x, y, true), mx, my)) settings_wallpaper = true;
+    else if (settings_wallpaper) {
+        for (unsigned i = 0; i < 3; ++i) {
+            if (!inside(wallpaper_option(x, y, w, i), mx, my)) continue;
+            if (!wallpaper_select((WallpaperTheme)i)) {
+                wallpaper_status = "Wallpaper could not be loaded.";
+                wallpaper_error = true;
+            } else {
+                bool saved = wallpaper_save_selection();
+                wallpaper_status = saved ? "Wallpaper applied and saved." : "Applied for this session.";
+                wallpaper_error = false;
+            }
+            break;
+        }
+    }
+}
+
 const char *apps_title(DesktopApp app) {
     switch (app) {
         case APP_TERMINAL: return "Terminal";
         case APP_FILES: return "Files";
-        case APP_SYSTEM: return "System";
+        case APP_SYSTEM: return "Settings";
         case APP_NOTES: return "Notes";
         default: return "";
     }
@@ -592,6 +646,9 @@ void apps_init(void) {
     files_error = false;
     files_status = NULL;
     notes_error = false;
+    settings_wallpaper = false;
+    wallpaper_status = NULL;
+    wallpaper_error = false;
     read_cpu_vendor();
     note_cols = 40;
     note_rows = 10;
@@ -609,7 +666,7 @@ void apps_draw(DesktopApp app, int x, int y, int w, int h, bool focused) {
     switch (app) {
         case APP_TERMINAL: console_render(x, y, w, h); break;
         case APP_FILES: draw_files(x, y, w, h); break;
-        case APP_SYSTEM: draw_system(x, y, w, h); break;
+        case APP_SYSTEM: draw_settings(x, y, w, h); break;
         case APP_NOTES: draw_notes(x, y, w, h, focused); break;
         default: break;
     }
@@ -619,6 +676,7 @@ void apps_click(DesktopApp app, int x, int y, int w, int h, int mx, int my, uint
     if (!(buttons & 1u) || !inside((Rect){x, y, w, h}, mx, my)) return;
     if (app == APP_FILES) click_files(x, y, w, h, mx, my);
     else if (app == APP_NOTES) click_notes(x, y, w, h, mx, my);
+    else if (app == APP_SYSTEM) click_settings(x, y, w, h, mx, my);
     dirty = true;
 }
 

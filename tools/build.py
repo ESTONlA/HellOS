@@ -89,18 +89,22 @@ def build(explicit: str | None) -> None:
         fd.write(boot)
         fd.write(stage2.ljust(STAGE2_SECTORS * SECTOR, b"\x00"))
         fd.write(kernel)
-        asset = ROOT / "assets" / "wallpaper.rgb565"
-        if asset.is_file():
+        for name, filename, lba in (
+            ("Galaxy", "wallpaper.rgb565", 136),
+            ("Autumn", "autumn.rgb565", 3072),
+        ):
+            asset = ROOT / "assets" / filename
+            if not asset.is_file():
+                print(f"{name} wallpaper missing")
+                continue
             pixels = asset.read_bytes()
             if len(pixels) != 960 * 540 * 2:
-                raise RuntimeError("Wallpaper must be 960x540 RGB565")
+                raise RuntimeError(f"{name} wallpaper must be 960x540 RGB565")
             header = struct.pack("<8sIIII", b"HELLOWP1", 960, 540, len(pixels), zlib.crc32(pixels))
-            fd.seek(136 * SECTOR)
+            fd.seek(lba * SECTOR)
             fd.write(header.ljust(SECTOR, b"\x00"))
             fd.write(pixels)
-            print("Packed verified wallpaper at LBA136")
-        else:
-            print("Wallpaper missing: using native background fallback")
+            print(f"Packed verified {name} wallpaper at LBA{lba}")
         desktop = (ROOT / "assets/desktop.bin").read_bytes()
         if len(desktop) != 286799 or desktop[:4] != b"HUI1":
             raise RuntimeError("Invalid desktop atlas")

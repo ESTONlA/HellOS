@@ -2,14 +2,17 @@
 #include <hellos/framebuffer.h>
 #include <hellos/ata.h>
 #include <hellos/memory.h>
+#include <hellos/ramfs.h>
 #include <stddef.h>
 #include <stdint.h>
 
-enum { HEADER_LBA = 136, PIXELS_LBA = 137, MAX_WIDTH = 1024, MAX_HEIGHT = 768 };
+enum { GALAXY_LBA = 136, AUTUMN_LBA = 3072, MAX_WIDTH = 1024, MAX_HEIGHT = 768 };
+static const char config_name[] = ".wallpaper";
 
 static uint32_t *backdrop;
 static int screen_width, screen_height;
 static bool image_loaded;
+static WallpaperTheme current = WALLPAPER_GRADIENT;
 
 static uint32_t read_le32(const uint8_t *p)
 {
@@ -121,15 +124,16 @@ static void fallback_backdrop(void)
     }
 }
 
-static bool load_image(void)
+static bool load_image(uint32_t header_lba)
 {
+    uint32_t pixels_lba = header_lba + 1u;
     if (!ata_present(0))
         return false;
     uint32_t disk_size = ata_sector_count(0);
-    if (disk_size <= PIXELS_LBA)
+    if (disk_size <= pixels_lba)
         return false;
     uint8_t header[HELLOS_ATA_SECTOR_SIZE] __attribute__((aligned(2)));
-    if (!ata_read_sectors(0, HEADER_LBA, 1, header))
+    if (!ata_read_sectors(0, header_lba, 1, header))
         return false;
 
     const char magic[] = "HELLOWP1";
@@ -145,7 +149,7 @@ static bool load_image(void)
         return false;
 
     uint32_t sectors = (bytes + HELLOS_ATA_SECTOR_SIZE - 1u) / HELLOS_ATA_SECTOR_SIZE;
-    if (sectors > disk_size - PIXELS_LBA)
+    if (sectors > disk_size - pixels_lba)
         return false;
     uint32_t pages = (sectors * HELLOS_ATA_SECTOR_SIZE + HELLOS_PAGE_SIZE - 1u) / HELLOS_PAGE_SIZE;
     uint16_t *pixels = memory_alloc_pages(pages);
@@ -157,7 +161,7 @@ static bool load_image(void)
         uint32_t remaining = sectors - done;
         uint8_t count = (uint8_t)(remaining > 64u ? 64u : remaining);
         uint8_t *dest = (uint8_t *)pixels + done * HELLOS_ATA_SECTOR_SIZE;
-        if (!ata_read_sectors(0, PIXELS_LBA + done, count, dest)) {
+        if (!ata_read_sectors(0, pixels_lba + done, count, dest)) {
             ok = false;
             break;
         }
@@ -189,10 +193,53 @@ bool wallpaper_init(void)
     if (!backdrop)
         return false;
 
-    image_loaded = load_image();
-    if (!image_loaded)
-        fallback_backdrop();
+    WallpaperTheme desired = WALLPAPER_AUTUMN;
+    const char *saved = ramfs_get(config_name);
+    if (saved && saved[0] && !saved[1]) {
+        if (saved[0] == '1') desired = WALLPAPER_GALAXY;
+        else if (saved[0] == '2') desired = WALLPAPER_GRADIENT;
+    }
+    if (!wallpaper_select(desired) &&
+        !wallpaper_select(WALLPAPER_AUTUMN) &&
+        !wallpaper_select(WALLPAPER_GALAXY))
+        wallpaper_select(WALLPAPER_GRADIENT);
     return image_loaded;
+}
+
+WallpaperTheme wallpaper_current(void)
+{
+    return current;
+}
+
+bool wallpaper_select(WallpaperTheme theme)
+{
+    if (!backdrop)
+        return false;
+    if (theme == WALLPAPER_GRADIENT) {
+        fallback_backdrop();
+        image_loaded = false;
+    } else {
+        if (theme != WALLPAPER_AUTUMN && theme != WALLPAPER_GALAXY)
+            return false;
+        if (theme == current && image_loaded)
+            return true;
+        if (!load_image(theme == WALLPAPER_AUTUMN ? AUTUMN_LBA : GALAXY_LBA))
+            return false;
+        image_loaded = true;
+    }
+    current = theme;
+    return true;
+}
+
+bool wallpaper_save_selection(void)
+{
+    if (!ramfs_persistent())
+        return false;
+    char value[] = { (char)('0' + current), '\0' };
+    const char *saved = ramfs_get(config_name);
+    if (saved && saved[0] == value[0] && !saved[1])
+        return true;
+    return ramfs_write(config_name, value);
 }
 
 bool wallpaper_available(void)
